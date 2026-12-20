@@ -1,0 +1,78 @@
+name: Android
+
+# Fork-only workflow: type-checks the Android port on every push to android-port and
+# publishes the compiler output to the ci-logs branch, so it can be read without
+# opening the Actions tab. The APK job is added once this check passes.
+
+on:
+  push:
+    branches: [android-port]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-check
+
+      - name: Cargo check for aarch64-linux-android
+        id: check
+        run: |
+          set -o pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          export PATH="$TOOLCHAIN/bin:$PATH"
+          export CC_aarch64_linux_android=aarch64-linux-android26-clang
+          export CXX_aarch64_linux_android=aarch64-linux-android26-clang++
+          export AR_aarch64_linux_android=llvm-ar
+          export RANLIB_aarch64_linux_android=llvm-ranlib
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android26-clang
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$TOOLCHAIN/sysroot"
+          echo "NDK: $ANDROID_NDK_HOME"
+          rustc -V
+          cargo -V
+          cargo check --target aarch64-linux-android --lib --locked 2>&1 | tee "$RUNNER_TEMP/check.log"
+
+      - name: Publish log to the ci-logs branch
+        if: always()
+        run: |
+          OUT="$RUNNER_TEMP/out"
+          LOG="$RUNNER_TEMP/check.log"
+          mkdir -p "$OUT"
+          touch "$LOG"
+          {
+            echo "run:     $GITHUB_RUN_ID"
+            echo "commit:  $GITHUB_SHA"
+            echo "check:   ${{ steps.check.outcome }}"
+            echo "lines:   $(wc -l < "$LOG")"
+            echo "errors:  $(grep -c '^error' "$LOG" || true)"
+          } > "$OUT/summary.txt"
+          grep -A14 -E '^error' "$LOG" | head -c 200000 > "$OUT/errors.txt" || true
+          tail -n 300 "$LOG" > "$OUT/tail.txt"
+          cd "$OUT"
+          git init -q -b ci-logs
+          git config user.name "android-ci"
+          git config user.email "android-ci@users.noreply.github.com"
+          git add -A
+          git commit -q -m "check log for run $GITHUB_RUN_ID ($GITHUB_SHA)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" ci-logs

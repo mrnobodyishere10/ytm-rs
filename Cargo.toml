@@ -6,6 +6,14 @@ license = "GPL-3.0-only"
 repository = "https://github.com/grapedjuice/ytm-rs"
 description = "Native YouTube Music client"
 
+# Android: the app is loaded as a shared library by NativeActivity. It is built from the
+# same root file as the desktop binary, so desktop builds are unchanged: build them with
+# `cargo build --bin ytm-rs`, and Android with `cargo build --lib --target aarch64-linux-android`.
+[lib]
+name = "ytm_rs"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22.1"
