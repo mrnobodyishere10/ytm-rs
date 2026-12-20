@@ -31,6 +31,9 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Install libclang (for bindgen)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-check
@@ -51,7 +54,7 @@ jobs:
           echo "NDK: $ANDROID_NDK_HOME"
           rustc -V
           cargo -V
-          cargo check --target aarch64-linux-android --lib --locked 2>&1 | tee "$RUNNER_TEMP/check.log"
+          cargo check --target aarch64-linux-android --lib --locked --keep-going 2>&1 | tee "$RUNNER_TEMP/check.log"
 
       - name: Publish log to the ci-logs branch
         if: always()

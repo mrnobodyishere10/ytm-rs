@@ -158,6 +158,8 @@ eframe = { version = "0.37", default-features = false, features = ["android-nati
 android_logger = "0.15"
 # OpenSSL built in, as on Linux, for native-tls.
 openssl = { version = "0.10", features = ["vendored"] }
+# rquickjs ships no pre-made bindings for Android: they are made at build time.
+rquickjs = { version = "0.14.0", features = ["bindgen"] }
 # No file or message dialogs here: the same calls, answering "nothing chosen". Named
 # `rfd` in the code by `extern crate` in main.rs (one name can't have two sources).
 rfd-android = { package = "rfd-stub", path = "android/rfd-stub" }
