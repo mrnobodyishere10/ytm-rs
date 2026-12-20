@@ -1,0 +1,7 @@
+[package]
+name = "rfd-stub"
+version = "0.17.2"
+edition = "2021"
+description = "Android stand-in for rfd: the same calls the app makes, with no system dialogs behind them"
+license = "MIT"
+publish = false

@@ -71,6 +71,10 @@ mod theme;
 mod themes_site;
 mod transfer;
 mod translate;
+#[cfg(not(target_os = "android"))]
+mod tray;
+#[cfg(target_os = "android")]
+#[path = "android/tray.rs"]
 mod tray;
 mod trim;
 mod turnstile;
@@ -87,11 +91,47 @@ use std::sync::{Arc, OnceLock};
 
 use crossbeam_channel::unbounded;
 
+// One dependency name can't have two sources, so the Android stand-in for rfd (a crate
+// with the same calls and no dialogs) has its own name and takes rfd's here.
+#[cfg(target_os = "android")]
+extern crate rfd_android as rfd;
+
 /// Window size on first launch, and the smallest it may be (points).
 pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
 pub const MIN_SIZE: [f32; 2] = [760.0, 480.0];
 
+#[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
+    app_main()
+}
+
+/// Android never runs `main`: it is only here because this file is also the root of the
+/// desktop binary. The app starts in `android_main`.
+#[cfg(target_os = "android")]
+fn main() {}
+
+/// Android: NativeActivity loads this library and calls this on its own thread.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(app: android_activity::AndroidApp) {
+    // Before anything reads them: where the app keeps its data, and a home directory for
+    // the code that asks the system for one (there is none on Android).
+    if let Some(dir) = app.internal_data_path() {
+        let data = dir.join("data");
+        let _ = std::fs::create_dir_all(&data);
+        // SAFETY: nothing else is running yet.
+        unsafe {
+            std::env::set_var("YTM_DATA_DIR", &data);
+            std::env::set_var("HOME", &dir);
+        }
+    }
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("ytm-rs"));
+    if let Err(e) = app_main(app) {
+        log::error!("ytm-rs ended with an error: {e}");
+    }
+}
+
+fn app_main(#[cfg(target_os = "android")] android_app: android_activity::AndroidApp) -> eframe::Result {
     // glibc gives each thread that allocates its own heap (up to 8 per core), and what a
     // song frees in one isn't reused by the next song's threads: on Linux the app grew a
     // few MB with every song. Two heaps keep the freed memory in use. And big blocks (a
@@ -109,6 +149,11 @@ fn main() -> eframe::Result {
             unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
         }
     }
+    // Not on Android: no second copy of the app is ever started there (the helpers
+    // below are all started by running the app's own executable again), and a link
+    // comes from the system, not from a later launch.
+    #[cfg(not(target_os = "android"))]
+    {
     // Sing's worker (a copy of the app, started by Sing): it never returns.
     sing::worker::run_if_asked();
     // The updater's helper, run from its copy in the updates folder.
@@ -149,6 +194,7 @@ fn main() -> eframe::Result {
         deeplink::push(link);
     } else if deeplink::forward_show() {
         return Ok(());
+    }
     }
     init_logging();
     settle_window_system();
@@ -198,6 +244,8 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
+        #[cfg(target_os = "android")]
+        android_app: Some(android_app),
         renderer: match renderer {
             renderer::Renderer::OpenGl => eframe::Renderer::Glow,
             renderer::Renderer::Wgpu => eframe::Renderer::Wgpu,
@@ -482,6 +530,17 @@ fn keep_last_log(dir: &std::path::Path) {
 /// Log to stderr in debug builds; release builds have no console, so log to a file
 /// next to the settings (overwritten each launch).
 fn init_logging() {
+    // Android: `android_main` has set logcat up, so only the panics need adding.
+    #[cfg(target_os = "android")]
+    {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log::error!("thread '{}' {info}", std::thread::current().name().unwrap_or("<unnamed>"));
+            default(info);
+        }));
+        return;
+    }
+    #[allow(unreachable_code)]
     let mut builder = env_logger::Builder::from_env(
         // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,ytm_rs=debug cargo build.
         env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info")),

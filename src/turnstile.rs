@@ -11,10 +11,16 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+// Android has no system webview window to open here (and neither tao nor wry is built for it).
+#[cfg(not(target_os = "android"))]
 use tao::event::{Event, StartCause, WindowEvent};
+#[cfg(not(target_os = "android"))]
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+#[cfg(not(target_os = "android"))]
 use tao::platform::run_return::EventLoopExtRunReturn;
+#[cfg(not(target_os = "android"))]
 use tao::window::WindowBuilder;
+#[cfg(not(target_os = "android"))]
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 pub const FLAG: &str = "--turnstile";
@@ -30,6 +36,7 @@ const GIVE_UP_AFTER: Duration = Duration::from_secs(120);
 /// The size the window is created and shown with (and centered with). It must not
 /// change later: show() resizing it would keep the frame's top-left
 /// fixed on macOS and knock the window off-center.
+#[cfg(not(target_os = "android"))]
 const WINDOW_SIZE: tao::dpi::LogicalSize<f64> = tao::dpi::LogicalSize::new(360.0, 160.0);
 
 /// The challenge page posts to `window.parent`; at top level that is the page itself,
@@ -55,7 +62,13 @@ document.addEventListener('DOMContentLoaded', function () {
 "#;
 
 /// Run the challenge in a child process; returns the Turnstile token.
+#[cfg_attr(target_os = "android", allow(unreachable_code))]
 pub fn obtain(profile_dir: PathBuf) -> anyhow::Result<String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = profile_dir;
+        anyhow::bail!("the lyrics verification window isn't available in the Android app yet");
+    }
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     crate::proxy::pass_to(&mut cmd);
@@ -101,6 +114,12 @@ fn retryable_error(error: &serde_json::Value) -> bool {
     matches!(code, Some(110600 | 110620 | 200500 | 300000..=300999 | 600000..=600999))
 }
 
+#[cfg(target_os = "android")]
+fn run(_profile_dir: PathBuf) -> anyhow::Result<String> {
+    anyhow::bail!("the lyrics verification window isn't available in the Android app yet")
+}
+
+#[cfg(not(target_os = "android"))]
 fn run(profile_dir: PathBuf) -> anyhow::Result<String> {
     let mut event_loop = EventLoopBuilder::<String>::with_user_event().build();
     // macOS: no Dock icon for a window that's usually never shown, and no taking over
@@ -242,6 +261,7 @@ fn run(profile_dir: PathBuf) -> anyhow::Result<String> {
 /// and floating but must not take the keyboard. Showing alone would on Windows (and with
 /// some X11 window managers), so it's shown unfocusable, then made focusable again so a
 /// click on it works as usual.
+#[cfg(not(target_os = "android"))]
 fn show(window: &tao::window::Window) {
     if !window.is_visible() {
         window.set_focusable(false);
