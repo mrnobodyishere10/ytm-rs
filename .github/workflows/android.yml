@@ -50,7 +50,7 @@ jobs:
           export AR_aarch64_linux_android=llvm-ar
           export RANLIB_aarch64_linux_android=llvm-ranlib
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android26-clang
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$TOOLCHAIN/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$TOOLCHAIN/sysroot --target=aarch64-linux-android26"
           echo "NDK: $ANDROID_NDK_HOME"
           rustc -V
           cargo -V
@@ -70,7 +70,8 @@ jobs:
             echo "lines:   $(wc -l < "$LOG")"
             echo "errors:  $(grep -c '^error' "$LOG" || true)"
           } > "$OUT/summary.txt"
-          grep -A14 -E '^error' "$LOG" | head -c 200000 > "$OUT/errors.txt" || true
+          grep -A30 -E '^error' "$LOG" | grep -v -E '^\s*cargo:' | head -c 200000 > "$OUT/errors.txt" || true
+          grep -v -E '^\s+(Checking|Compiling|Downloaded|Downloading|Fresh)|^\s*cargo:' "$LOG" | cut -c1-600 | head -c 600000 > "$OUT/full.txt" || true
           tail -n 300 "$LOG" > "$OUT/tail.txt"
           cd "$OUT"
           git init -q -b ci-logs

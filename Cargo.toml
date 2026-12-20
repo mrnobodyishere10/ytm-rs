@@ -21,7 +21,6 @@ bytes = "1.12.1"
 crossbeam-channel = "0.5.17"
 directories = "6.0.0"
 discord-rich-presence = "1.1.0"
-eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "system_fonts", "links", "clipboard", "accesskit", "persistence", "wayland", "x11"] }
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 egui_extras = { version = "0.37.0", default-features = false, features = ["image"] }
@@ -149,12 +148,15 @@ libc = "0.2"
 tao = "0.37.1"
 wry = "0.57.0"
 rfd = "0.17.2"
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "system_fonts", "links", "clipboard", "accesskit", "persistence", "wayland", "x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The app is a NativeActivity: android-activity gives it its AndroidApp, and eframe's own
 # feature below makes winit use it.
 android-activity = { version = "0.6", features = ["native-activity"] }
-eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
+# Without `accesskit` (eframe has it only with GameActivity), `wayland`/`x11` and
+# `system_fonts`, which have nothing to do on Android.
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "links", "clipboard", "persistence", "android-native-activity"] }
 android_logger = "0.15"
 # OpenSSL built in, as on Linux, for native-tls.
 openssl = { version = "0.10", features = ["vendored"] }
