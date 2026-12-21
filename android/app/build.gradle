@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'rs.ytm.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'rs.ytm.android'
+        minSdk 26
+        // 34: the app draws inside the system bars. 35 would draw under them.
+        targetSdk 34
+        versionCode 1
+        versionName '0.4.2-android'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // The Rust library (and libc++_shared.so) are copied here by the workflow.
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    // GameActivity, for the on-screen keyboard. android-activity brings its own native
+    // glue layer, so prefab stays off (see its README).
+    implementation 'androidx.games:games-activity:4.4.0'
+}

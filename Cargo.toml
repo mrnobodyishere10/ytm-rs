@@ -151,12 +151,12 @@ rfd = "0.17.2"
 eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "system_fonts", "links", "clipboard", "accesskit", "persistence", "wayland", "x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-# The app is a NativeActivity: android-activity gives it its AndroidApp, and eframe's own
-# feature below makes winit use it.
-android-activity = { version = "0.6", features = ["native-activity"] }
+# The app is a GameActivity (it has the on-screen keyboard): android-activity gives it its
+# AndroidApp, and eframe's own feature below makes winit use it.
+android-activity = { version = "0.6", features = ["game-activity"] }
 # Without `accesskit` (eframe has it only with GameActivity), `wayland`/`x11` and
 # `system_fonts`, which have nothing to do on Android.
-eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "links", "clipboard", "persistence", "android-native-activity"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "links", "clipboard", "persistence", "android-game-activity"] }
 android_logger = "0.15"
 # OpenSSL built in, as on Linux, for native-tls.
 openssl = { version = "0.10", features = ["vendored"] }
@@ -165,6 +165,13 @@ rquickjs = { version = "0.14.0", features = ["bindgen"] }
 # No file or message dialogs here: the same calls, answering "nothing chosen". Named
 # `rfd` in the code by `extern crate` in main.rs (one name can't have two sources).
 rfd-android = { package = "rfd-stub", path = "android/rfd-stub" }
+
+# The Android APK: release code without fat LTO and a single code-generation unit, which
+# take over an hour and more memory than a CI runner has to spare.
+[profile.android]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [profile.release]
 opt-level = 3
