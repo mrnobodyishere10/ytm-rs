@@ -32,6 +32,9 @@ android {
 }
 
 dependencies {
+    // games-activity still pulls in the old kotlin-stdlib-jdk7/jdk8, which Kotlin 1.8 merged
+    // into kotlin-stdlib: one version for all of them, or the classes are duplicated.
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
     implementation 'androidx.appcompat:appcompat:1.7.0'
     // GameActivity, for the on-screen keyboard. android-activity brings its own native
     // glue layer, so prefab stays off (see its README).
