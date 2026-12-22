@@ -11,7 +11,9 @@ impl App {
     pub(super) fn set_discord_enabled(&mut self, enabled: bool) {
         self.discord_enabled = enabled;
         if enabled {
-            if self.discord.is_none() {
+            // Android has no desktop Discord IPC; the toggle there enables
+            // share-sheet sharing instead (see presence::settings).
+            if !cfg!(target_os = "android") && self.discord.is_none() {
                 self.discord = crate::discord::Discord::spawn();
             }
         } else {

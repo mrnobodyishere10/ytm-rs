@@ -1441,7 +1441,7 @@ impl App {
             pick_up_queue: get("pick_up_queue").is_none_or(|v| v == "1"),
             resume_on_open: get("resume_on_open").is_some_and(|v| v == "1"),
             resume_on_open_pending: false,
-            auto_mini_on_focus_loss: !cfg!(target_os = "android") && get("auto_mini_on_focus_loss").is_some_and(|v| v == "1"),
+            auto_mini_on_focus_loss: get("auto_mini_on_focus_loss").is_some_and(|v| v == "1"),
             focus_mini_active: false,
             focus_mini_interacted: false,
             focus_mini_restore_at: None,
@@ -1610,7 +1610,7 @@ impl App {
                 &crate::update::build_version(),
                 crate::update::flatpak(),
             ),
-            close_to_tray: !cfg!(target_os = "android") && get("close_to_tray").is_some_and(|v| v == "1"),
+            close_to_tray: get("close_to_tray").is_some_and(|v| v == "1"),
             autostart: crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()),
             autostart_error: None,
             start_hidden: Some(crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()))
@@ -1998,14 +1998,35 @@ impl App {
         self.page_loaded();
     }
 
-    /// In full screen, back leaves it, as Esc does.
+    /// Back takes the topmost thing first, as Esc does: full screen, then what is open
+    /// over the page — the command palette, a dialog, Now Playing, Settings, the queue
+    /// drawer — and only then the page behind this one. Android's Back comes here too
+    /// (see `drain_android`), so it never pops a page out from under a dialog or leaves
+    /// the queue standing over the page it went back to.
     fn nav_back(&mut self, ctx: &egui::Context) {
         if self.fullscreen {
             self.set_fullscreen(ctx, false);
+        } else if self.palette.is_open() {
+            self.palette.close();
+        } else if self.dialog.is_some() || self.notes_dialog.is_some() || !self.download_confirmations.is_empty() {
+            // A dialog dismisses itself, with whatever cancelling it means (a source
+            // not added clears its field, and so on): hand it the Esc it already
+            // answers to, this frame, rather than drop it here.
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            });
         } else if self.np_open {
             self.np_open = false;
         } else if self.settings_open {
             self.settings_open = false;
+        } else if self.queue_open {
+            self.queue_open = false;
         } else if self.search_all_shown().is_some() {
             self.show_search_all(None);
         } else if let Some(p) = self.back.pop() {
@@ -2988,8 +3009,33 @@ impl eframe::App for App {
             ctx.set_sublayer(nowplaying::layer(), bar);
             bar
         });
+        // A phone navigates along the bottom instead of by the sidebar (see
+        // `shell::phone_nav`): no sidebar, and the navigation's panel goes down first
+        // so the player bar's panel sits above it, never over it. Now Playing slides
+        // up over both — its sheet covers the navigation as the panel gives its room
+        // back in step with the slide, so the player bar settles at the bottom edge
+        // under the sheet instead of jumping there.
+        let phone = shell::phone_nav(&ctx);
+        let nav_h = if phone && !self.fullscreen { shell::BOTTOM_NAV_H * (1.0 - np) } else { 0.0 };
+        if nav_h > 0.5 {
+            let pages = theme::set_mode(&ctx, bar_light);
+            let fill = shell::bar_fill(shell::flat_bar_color(self), look, app_style.bar_alpha.clamp(0.0, 1.0));
+            egui::Panel::bottom("bottom-nav").resizable(false)
+                .exact_size(nav_h)
+                .frame(egui::Frame::new().fill(fill))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    if bar_light != light {
+                        ui.style_mut().visuals = ctx.global_style().visuals.clone();
+                    }
+                    shell::bottom_nav(self, ui, np <= 0.001);
+                });
+            theme::set_mode(&ctx, pages);
+        }
         // The sidebar goes down beside a floating bar: the bar's panel comes after it then.
-        let beside_bar = app_style.sidebar_full_height && look.chrome.player_bar == crate::preset::PlayerBar::Floating && !self.fullscreen && !covered;
+        // A phone has no sidebar for it to go beside; its floating bar is over the page,
+        // above the bottom navigation, as a docked one is.
+        let beside_bar = !phone && app_style.sidebar_full_height && look.chrome.player_bar == crate::preset::PlayerBar::Floating && !self.fullscreen && !covered;
         // What of the sidebar is below the Settings sheet's region.
         let mut side_foot = None;
         if !self.fullscreen && !beside_bar {
@@ -3066,7 +3112,9 @@ impl eframe::App for App {
             let full_side = shell::sidebar_w(self, &ctx);
             let collapse = shell::sidebar_collapse(self, &ctx);
             let side_w = full_side - (full_side - shell::rail_w(self)) * collapse;
-            let side = egui::Panel::left("nav").resizable(false)
+            // On a phone the bottom navigation is the navigation: no sidebar panel,
+            // so the page gets the whole width.
+            let side = (!phone).then(|| egui::Panel::left("nav").resizable(false)
                 .exact_size(side_w)
                 .frame(side_frame)
                 .show_separator_line(false)
@@ -3080,14 +3128,14 @@ impl eframe::App for App {
                         shell::vgradient(ui.painter(), band, Color32::TRANSPARENT, shell::base_color(self));
                     }
                     shell::sidebar(self, ui)
-                });
+                }));
             // Once it's all the way open, and Now Playing isn't over it: its edge drags.
-            if collapse < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
+            if let Some(side) = &side && collapse < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
                 shell::sidebar_resize_handle(self, &ctx, side.response.rect - side_frame.outer_margin);
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
             }
-            if beside_bar {
+            if beside_bar && let Some(side) = &side {
                 let [x, y] = look.chrome.bar_margin;
                 let r = egui::Panel::bottom("player").resizable(false)
                     .exact_size(self.bar_height())
@@ -3105,7 +3153,8 @@ impl eframe::App for App {
                 // No room to give it without crushing the page: it floats over that instead,
                 // no wider than its default, since it has no edge to drag narrower here.
                 let w = shell::queue_w(self, (screen.width() - 40.0).min(shell::QUEUE_W.1));
-                let r = egui::Rect::from_min_size(egui::pos2(screen.right() - w * q, screen.top()), egui::vec2(w, screen.height() - self.bar_height()));
+                // Above the player bar, and the bottom navigation under it on a phone.
+                let r = egui::Rect::from_min_size(egui::pos2(screen.right() - w * q, screen.top()), egui::vec2(w, screen.height() - self.bar_height() - nav_h));
                 self.queue_float = Some(r);
                 egui::Area::new(queue_float_layer().id).order(egui::Order::Middle).fixed_pos(r.min).show(&ctx, |ui| {
                     ui.allocate_rect(r, egui::Sense::click_and_drag());
@@ -3132,7 +3181,9 @@ impl eframe::App for App {
             }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
             let _content = egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(sheet.0).corner_radius(egui::CornerRadius { nw: sheet.1, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin { left: 28, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 }))
+                // 28 pt in from the sidebar on a desktop; a phone has no sidebar and
+                // 360 pt to spend, so the page starts 12 pt in there.
+                .frame(egui::Frame::new().fill(sheet.0).corner_radius(egui::CornerRadius { nw: sheet.1, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin { left: if phone { 12 } else { 28 }, right: 0, top: titlebar::top_margin(14, 42.0), bottom: 0 }))
                 .show(ui, |ui| {
                     let glass = crate::shader::glass_ready() && !light;
                     let under_top = glass && app_style.glass.top_bar.is_some();
@@ -3151,7 +3202,9 @@ impl eframe::App for App {
                     let panel = ui.max_rect();
                     let row_h = app_style.search_look.height.max(42.0) + 6.0;
                     let top = if under_top { screen.top() } else { panel.top() + row_h };
-                    let bottom = if under_bar { screen.bottom() } else { panel.bottom() };
+                    // Under the glass bar, but never under the bottom navigation: that
+                    // stays a solid bar the page doesn't scroll behind.
+                    let bottom = if under_bar { screen.bottom() - nav_h } else { panel.bottom() };
                     let page_rect = egui::Rect::from_min_max(egui::pos2(panel.left(), top), egui::pos2(panel.right(), bottom));
                     self.page_insets = [if under_top { panel.top() + row_h - screen.top() } else { 0.0 }, if under_bar { self.bar_height() } else { 0.0 }];
                     let mut page_ui = ui.new_child(egui::UiBuilder::new().scope_id(page_id).max_rect(page_rect));
@@ -3168,7 +3221,7 @@ impl eframe::App for App {
                     shell::top_bar(self, &mut row)
                 });
             #[cfg(target_os = "macos")]
-            {
+            if let Some(side) = &side {
                 let open_right = side.response.rect.left() + full_side - f32::from(side_frame.outer_margin.right);
                 let r = titlebar::sidebar_button_rect(&ctx, open_right, _content.inner, collapse);
                 shell::macos_sidebar_button(self, ui, r);
@@ -3194,7 +3247,9 @@ impl eframe::App for App {
         if self.np_open {
             self.settings_open = false;
         }
-        let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() };
+        // The sheet stops above the player bar, and above the bottom navigation
+        // under it on a phone, so neither is covered by it.
+        let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() + if phone { shell::BOTTOM_NAV_H } else { 0.0 } };
         pages::settings_sheet(self, &ctx, screen.with_max_y(screen.bottom() - under_bar));
         // A click on the sidebar closes it all the way down, beside the bar too.
         if let Some(r) = side_foot.filter(|_| self.settings_open) {

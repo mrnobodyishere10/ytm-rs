@@ -1019,6 +1019,75 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// A narrow Android window — a phone upright, not a tablet or a phone on its side —
+/// navigates by a bar along the bottom instead of the sidebar, as phones do. 840 pt is
+/// where a sidebar and a page both fit comfortably again.
+pub fn phone_nav(ctx: &egui::Context) -> bool {
+    cfg!(target_os = "android") && phone_width(ctx.content_rect().width())
+}
+
+fn phone_width(width: f32) -> bool {
+    width < 840.0
+}
+
+/// The bottom navigation's height: each item's whole height is its touch target, well
+/// over the 48 pt a finger needs, with room for its icon over its label.
+pub const BOTTOM_NAV_H: f32 = 64.0;
+
+/// The phone's bottom navigation: Home, Search, Library, Downloads and Settings, an
+/// icon over a label each, the one you're on in an accent pill. Search opens the
+/// command palette, which searches everything and lists the pages (Explore among
+/// them) besides. Drawn in a panel of [`BOTTOM_NAV_H`], or less while Now Playing
+/// slides up over it and the panel gives its room back: the items stay anchored to
+/// the panel's bottom, so they slide down out of sight rather than squash, and
+/// `live` is false meanwhile so a tap meant for Now Playing can't land on one.
+pub fn bottom_nav(app: &mut App, ui: &mut Ui, live: bool) {
+    let panel = ui.max_rect();
+    let area = Rect::from_min_max(pos2(panel.left(), panel.bottom() - BOTTOM_NAV_H), panel.max);
+    ui.painter().hline(area.x_range(), area.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.08)));
+    let accent = app.accent_color();
+    // Settings or the palette over the page is the one you're on, not the page under it.
+    let page = app.page.clone();
+    let items: [(char, &str, bool); 5] = [
+        (icon::HOUSE, crate::tr!("settings-home"), page == Page::Home),
+        (icon::SEARCH, crate::tr!("settings-search"), app.palette.is_open() || matches!(page, Page::Search(_))),
+        (icon::LIBRARY, crate::tr!("nav-library"), matches!(page, Page::Library(tab) if tab != LibTab::Downloads)),
+        (icon::DOWNLOAD, crate::tr!("settings-downloads"), page == Page::Library(LibTab::Downloads)),
+        (icon::SETTINGS, crate::tr!("settings-title"), app.settings_open),
+    ];
+    let w = area.width() / items.len() as f32;
+    for (i, (glyph, label, selected)) in items.into_iter().enumerate() {
+        let selected = if app.palette.is_open() { i == 1 } else if app.settings_open { i == 4 } else { selected };
+        let rect = Rect::from_min_size(pos2(area.left() + w * i as f32, area.top()), vec2(w, BOTTOM_NAV_H));
+        let resp = ui.interact(rect, ui.scope_id().with(("bottom-nav", i)), if live { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+        // No hover on a phone: the pill is the state, and a press fills it a little more.
+        let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(56.0_f32.min(w - 12.0), 32.0));
+        if selected || resp.is_pointer_button_down_on() {
+            let a = if selected { 0.22 } else { 0.10 } + if resp.is_pointer_button_down_on() { 0.08 } else { 0.0 };
+            ui.painter().rect_filled(pill, 16.0, theme::with_alpha(accent, a));
+        }
+        widgets::focus_ring(ui, &resp, pill, 16.0);
+        let fg = if selected { accent } else { theme::text_dim() };
+        icon_at(ui, pill.center(), glyph, 22.0, fg);
+        let font = if selected { theme::semibold(11.5) } else { theme::regular(11.5) };
+        let g = widgets::galley_based(ui, label, font, Color32::PLACEHOLDER, w - 8.0, widgets::ui_base());
+        ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 42.0), g, fg);
+        if resp.clicked() {
+            match i {
+                0 => app.actions.push(Action::Go(Page::Home)),
+                1 => app.palette.toggle(),
+                2 => app.actions.push(Action::Go(Page::Library(LibTab::Playlists))),
+                3 => app.actions.push(Action::Go(Page::Library(LibTab::Downloads))),
+                // Settings again puts the sheet away, as tapping its row in the sidebar
+                // would leave it open over the same page.
+                _ if app.settings_open => app.settings_open = false,
+                _ => app.actions.push(Action::Go(Page::Settings)),
+            }
+        }
+    }
+}
+
 /// The sidebar's edge, held.
 #[derive(Clone, Copy, Default)]
 struct Grab {
@@ -1287,21 +1356,30 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         if back.clicked() {
             app.nav_back(ui.ctx());
         }
-        if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
-            app.nav_forward();
-        }
-        if refresh_button(ui).clicked() {
-            app.refresh();
+        // On a phone the row is the back button, the search box and the account button:
+        // forward and refresh give their room to the box, as 360 pt has none to spare.
+        let phone = phone_nav(ui.ctx());
+        if !phone {
+            if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
+                app.nav_forward();
+            }
+            if refresh_button(ui).clicked() {
+                app.refresh();
+            }
         }
         if show_logo && cfg!(target_os = "macos") {
             brand(app, ui);
         }
-        ui.add_space(12.0);
+        ui.add_space(if phone { 8.0 } else { 12.0 });
 
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
-        let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0);
-        let narrowest = if super::titlebar::custom() { 120.0 } else { 240.0 };
+        let reserve = if phone {
+            58.0
+        } else {
+            (if in_notch { 0.0 } else { 50.0 }) + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0)
+        };
+        let narrowest = if phone || super::titlebar::custom() { 120.0 } else { 240.0 };
         let sl = &app.look().app.search_look;
         let (lead, width) = search_box_layout(
             ui.max_rect().x_range(),
@@ -1476,7 +1554,9 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0));
+            // The page's right margin is the window's edge on a phone: keep the account
+            // button off it by the same 12 pt the row starts with.
+            ui.add_space(if phone { 12.0 } else { super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0) });
             if !in_notch {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                 account_button(app, ui, r, resp, 18.0);
@@ -2086,6 +2166,68 @@ fn paint_heat(p: &egui::Painter, heat: &crate::heatmap::Heatmap, line: Rect, pla
     }
 }
 
+/// The player bar on a phone: the cover, the song, and play, next and the mini
+/// player — nothing else fits 360 pt beside a readable title, and the rest (queue,
+/// lyrics, shuffle, repeat, volume) is in Now Playing, a tap on the song away, or on
+/// the phone's own volume buttons. The progress line and its seeking are the desktop
+/// bar's, drawn before this is called. Targets are a finger's 44–48 pt, laid out from
+/// both edges so the title takes exactly the room left and truncates into it.
+fn phone_player_bar(app: &mut App, ui: &mut Ui, full: Rect, track: &Option<crate::model::Track>, playing: bool) {
+    let cy = full.center().y;
+    let accent = app.accent_color();
+    // Play, next and the mini player, from the right edge in.
+    let mini_r = Rect::from_center_size(pos2(full.right() - 12.0 - 22.0, cy), Vec2::splat(44.0));
+    let next_r = Rect::from_center_size(pos2(mini_r.left() - 22.0, cy), Vec2::splat(44.0));
+    let play_r = Rect::from_center_size(pos2(next_r.left() - 24.0, cy), Vec2::splat(48.0));
+    let art_side = (full.height() - 20.0).clamp(36.0, 48.0);
+    let art = Rect::from_center_size(pos2(full.left() + 12.0 + art_side / 2.0, cy), Vec2::splat(art_side));
+    let text_x = art.right() + 10.0;
+    let text_w = (play_r.left() - 8.0 - text_x).max(40.0);
+    if let Some(t) = track {
+        paint_cover(ui, art, &t.thumbs, theme::thumb_radius() + 1.0, 1.0);
+        // The song itself opens Now Playing, as the bar's empty space does; registered
+        // after that, so the tap is this one's and the name is the song's.
+        let song = Rect::from_min_max(art.min, pos2(text_x + text_w, art.bottom()));
+        let resp = ui.interact(song, ui.scope_id().with("phone-bar-song"), Sense::click());
+        let name = if app.np_open { crate::tr!("ui-close-now-playing") } else { crate::tr!("ui-open-now-playing") };
+        let resp = named(resp, name);
+        if resp.clicked() {
+            app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        }
+        text_at(ui, pos2(text_x, cy - 15.0), &t.title, theme::semibold(14.5), theme::text(), text_w);
+        text_at(ui, pos2(text_x, cy + 3.0), &t.artist_line(), theme::regular(12.5), theme::text_dim(), text_w);
+    }
+    let button = |ui: &mut Ui, r: Rect, glyph: char, name: &str| -> bool {
+        let resp = ui.interact(r, ui.scope_id().with(("phone-bar", name)), Sense::click());
+        let resp = named(resp, name);
+        if resp.is_pointer_button_down_on() {
+            ui.painter().circle_filled(r.center(), 20.0, theme::glass(0.12));
+        }
+        widgets::focus_ring(ui, &resp, r.shrink(4.0), 20.0);
+        icon_at(ui, r.center(), glyph, 22.0, theme::text());
+        resp.clicked()
+    };
+    if button(ui, mini_r, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player")) {
+        app.actions.push(Action::Mini(true));
+    }
+    if button(ui, next_r, icon::SKIP_FORWARD, crate::tr!("ui-next")) {
+        app.next();
+    }
+    let resp = ui.interact(play_r, ui.scope_id().with("phone-bar-play"), Sense::click());
+    let resp = named(resp, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") });
+    ui.painter().circle_filled(play_r.center(), if resp.is_pointer_button_down_on() { 21.0 } else { 23.0 }, accent);
+    widgets::focus_ring(ui, &resp, play_r.shrink(1.0), 23.0);
+    let glyph = theme::on_fill(accent);
+    if playing || app.buffering {
+        widgets::pause_bars(ui, play_r.center(), 8.0, glyph);
+    } else {
+        widgets::play_triangle(ui, play_r.center(), 8.5, glyph);
+    }
+    if resp.clicked() {
+        app.toggle();
+    }
+}
+
 pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let full = ui.max_rect();
     // A click on the bar's empty space opens Now playing, or closes it, as on the website.
@@ -2341,6 +2483,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         && let Some(t) = app.seek_drag.take()
     {
         app.actions.push(Action::Seek(t));
+    }
+
+    // A phone's bar is its own layout, below: the desktop one's transport, song and
+    // right-hand buttons fold away to almost nothing at 360 pt, mini player included.
+    if phone_nav(ui.ctx()) {
+        phone_player_bar(app, ui, full, &track, playing);
+        return;
     }
 
     let [pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
@@ -2825,7 +2974,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if right_btn(ui, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    if fold < 2 && !cfg!(target_os = "android")
+    if fold < 2
         && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
         app.actions.push(Action::Mini(true));
     }
@@ -3496,7 +3645,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, floating_rect, floating_rect_beside, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx};
+    use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, floating_rect, floating_rect_beside, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, phone_width, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx};
 
     /// The bars take a flat page colour, and are unchanged without one.
     #[test]
@@ -3505,6 +3654,16 @@ mod tests {
         let c = egui::Color32::from_rgb(10, 80, 120);
         assert_eq!(super::bar_fill(Some(c), look, 0.5), c);
         assert_ne!(super::bar_fill(None, look, 1.0), c);
+    }
+
+    /// A phone upright navigates along the bottom; a tablet, or a phone on its side
+    /// at 840 pt and up, keeps the sidebar.
+    #[test]
+    fn a_phone_is_narrower_than_a_tablet() {
+        assert!(phone_width(360.0));
+        assert!(phone_width(839.0));
+        assert!(!phone_width(840.0));
+        assert!(!phone_width(1280.0));
     }
 
     /// Beside a sidebar as tall as the window, the floating bar is in the middle of the window

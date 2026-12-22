@@ -2424,13 +2424,11 @@ impl SettingsTab {
         Self::About,
     ];
 
-    /// Whether this category means anything on this platform. Android has no
-    /// tray/mini window/app-icon picker/global hotkeys, and Discord Rich
-    /// Presence needs the desktop client, so those pages are not offered
-    /// there instead of showing controls that cannot work.
+    /// Every category is offered on every platform; on Android the desktop
+    /// pages show their Android equivalents (picture-in-picture mini player,
+    /// launcher icon aliases, Discord sharing, media-button shortcuts).
     pub(super) fn available(self) -> bool {
-        !cfg!(target_os = "android")
-            || !matches!(self, Self::Mini | Self::AppIcon | Self::Discord | Self::Shortcuts)
+        true
     }
 
     /// The categories under their group's heading.
@@ -2878,6 +2876,9 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
         }
         SettingsTab::Downloads => settings_downloads(app, ui),
         SettingsTab::Shortcuts => {
+            if cfg!(target_os = "android") {
+                settings_section(ui, tab.label(), None, Some(tr!("extra-android-shortcuts-desc")), |_ui| {});
+            }
             settings_section(ui, tab.label(), None, None, |ui| {
                 super::hotkeys::settings_rows(app, ui, &[crate::hotkeys::Cmd::OpenSettings]);
             });
@@ -4501,8 +4502,23 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        // Android has no tray: Back/backgrounding is the system's, and the
-        // playback notification is the way back in.
+        if cfg!(target_os = "android") {
+            divider(ui);
+            setting_row(ui, tr!("extra-android-close-background"), Some(tr!("extra-android-close-background-desc")), |ui| {
+                toggle(ui, &mut app.close_to_tray, tr!("extra-android-close-background"));
+            });
+            divider(ui);
+            setting_row(ui, tr!("extra-android-boot"), Some(tr!("extra-android-boot-desc")), |ui| {
+                let mut on = app.autostart != crate::autostart::Start::Off;
+                if toggle(ui, &mut on, tr!("extra-android-boot")).changed() {
+                    app.set_autostart(if on { crate::autostart::Start::Window } else { crate::autostart::Start::Off });
+                }
+            });
+            if let Some(e) = &app.autostart_error {
+                ui.label(RichText::new(e).font(theme::regular(12.5)).color(theme::RED));
+                ui.add_space(8.0);
+            }
+        }
         if !cfg!(target_os = "android") {
         divider(ui);
         // On some Linux desktops a click on the icon opens its menu.
@@ -4527,7 +4543,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
             });
         }
         }
-        if crate::autostart::supported() {
+        if !cfg!(target_os = "android") && crate::autostart::supported() {
             use crate::autostart::Start;
             divider(ui);
             let label = |s: Start| match s {
@@ -4609,6 +4625,10 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
+        if cfg!(target_os = "android") {
+            setting_row(ui, tr!("extra-android-renderer"), Some(tr!("extra-android-renderer-desc")), |_ui| {});
+            divider(ui);
+        }
         if !cfg!(target_os = "android") {
         let api = crate::renderer::api_name();
         let title = tr!("settings-draw-with", api = api);
@@ -4660,7 +4680,16 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
         tr!("settings-pill-mini-player-desc-needs-opengl")
     };
     settings_section(ui, tr!("settings-mini-player"), None, None, |ui| {
-        setting_row(ui, tr!("settings-auto-mini-player"), Some(tr!("settings-auto-mini-player-desc")), |ui| {
+        if cfg!(target_os = "android") {
+            setting_row(ui, tr!("extra-android-mini-pip"), Some(tr!("extra-android-mini-pip-desc")), |ui| {
+                if pill(ui, tr!("extra-android-mini-pip-button"), None, false).clicked() {
+                    crate::android_bridge::enter_pip();
+                }
+            });
+            divider(ui);
+        }
+        let auto_desc = if cfg!(target_os = "android") { tr!("extra-android-auto-mini-desc") } else { tr!("settings-auto-mini-player-desc") };
+        setting_row(ui, tr!("settings-auto-mini-player"), Some(auto_desc), |ui| {
             toggle(ui, &mut app.auto_mini_on_focus_loss, tr!("settings-auto-mini-player"));
         });
         divider(ui);
@@ -4766,6 +4795,17 @@ fn settings_backdrop(app: &mut App, ui: &mut Ui) {
 
 /// Settings › App icon.
 fn settings_app_icon(app: &mut App, ui: &mut Ui) {
+    if cfg!(target_os = "android") {
+        settings_section(ui, tr!("settings-app-icon"), None, Some(tr!("extra-android-icon-desc")), |ui| {
+            let current = crate::android_bridge::get_app_icon();
+            for (id, label) in [("default", tr!("extra-android-icon-default")), ("accent", tr!("extra-android-icon-accent")), ("light", tr!("extra-android-icon-light"))] {
+                if option_row(ui, label, current == id).clicked() {
+                    crate::android_bridge::set_app_icon(id);
+                }
+            }
+        });
+        return;
+    }
     // Linux desktops take the icon from the app's menu entry.
     let (what, more) = if cfg!(target_os = "linux") {
         (tr!("settings-app-icon-note-linux"), "")

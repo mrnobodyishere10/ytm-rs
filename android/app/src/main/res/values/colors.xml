@@ -4,4 +4,6 @@
     <color name="aeri_surface">#1A1A21</color>
     <color name="aeri_accent">#FF7847</color>
     <color name="ic_launcher_background">#101014</color>
+    <color name="ic_launcher_background_light">#F5F2EA</color>
+    <color name="ic_launcher_background_accent">#FF7847</color>
 </resources>
