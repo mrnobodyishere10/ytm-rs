@@ -7,6 +7,7 @@
 use std::sync::atomic::AtomicBool;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android", test))]
 use std::sync::atomic::Ordering;
+#[cfg(not(target_os = "android"))]
 use std::time::Duration;
 
 use super::Problem;
