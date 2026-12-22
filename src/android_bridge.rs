@@ -77,16 +77,13 @@ mod imp {
 
     fn with_env<T>(f: impl FnOnce(&mut JNIEnv) -> Option<T>) -> Option<T> {
         let vm = vm()?;
-        let mut attached;
-        let mut env = match vm.get_env() {
-            Ok(env) => {
-                attached = None;
-                env
-            }
+        let (mut env, _attached) = match vm.get_env() {
+            Ok(env) => (env, None),
             Err(_) => {
-                attached = Some(vm.attach_current_thread().ok()?);
+                let attached = vm.attach_current_thread().ok()?;
                 // SAFETY: the guard lives until the end of this function.
-                unsafe { JNIEnv::from_raw(attached.as_ref()?.get_raw()) }.ok()?
+                let env = unsafe { JNIEnv::from_raw(attached.get_raw()) }.ok()?;
+                (env, Some(attached))
             }
         };
         // The UI thread never returns to Java, so local refs must not pile up.
@@ -100,7 +97,7 @@ mod imp {
         }
     }
 
-    fn build_values<'a>(env: &mut JNIEnv, args: &[Arg], objects: &'a mut Vec<JObject<'static>>) -> Option<Vec<JValue<'a, 'a>>> {
+    fn build_values<'local, 'a>(env: &mut JNIEnv<'local>, args: &[Arg], objects: &'a mut Vec<JObject<'local>>) -> Option<Vec<JValue<'local, 'a>>> {
         objects.reserve(args.len());
         for arg in args {
             if let Arg::Str(text) = arg {
@@ -125,7 +122,7 @@ mod imp {
         Some(values)
     }
 
-    fn call(name: &str, sig: &str, args: &[Arg]) -> Option<jni::objects::JValueOwned<'static>> {
+    fn call<T>(name: &str, sig: &str, args: &[Arg], extract: impl FnOnce(jni::objects::JValueOwned<'_>) -> Option<T>) -> Option<T> {
         with_env(|env| {
             let class = bridge_class(env)?;
             let mut objects = Vec::new();
@@ -136,20 +133,20 @@ mod imp {
                 let _ = env.exception_clear();
                 return None;
             }
-            result.ok()
+            extract(result.ok()?)
         })
     }
 
     fn call_void(name: &str, sig: &str, args: &[Arg]) {
-        let _ = call(name, sig, args);
+        let _ = call(name, sig, args, |_| Some(()));
     }
 
     fn call_bool(name: &str, sig: &str, args: &[Arg]) -> bool {
-        call(name, sig, args).and_then(|v| v.z().ok()).unwrap_or(false)
+        call(name, sig, args, |v| v.z().ok()).unwrap_or(false)
     }
 
     fn call_int(name: &str, sig: &str, args: &[Arg]) -> Option<i32> {
-        call(name, sig, args).and_then(|v| v.i().ok())
+        call(name, sig, args, |v| v.i().ok())
     }
 
     fn call_string(name: &str, sig: &str, args: &[Arg]) -> Option<String> {
