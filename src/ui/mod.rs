@@ -3146,9 +3146,9 @@ impl eframe::App for App {
                     .show(ui, |ui| ui.max_rect())
                     .inner;
                 // Now playing covers the sidebar: as it opens, the bar goes where it is without one.
-                let slot = r.with_min_x(r.left() - side.response.rect.width());
+                let slot = r.with_min_x(r.left() - side.as_ref().map_or(0.0, |side| side.response.rect.width()));
                 floating_slot = Some(shell::floating_rect_beside(look, slot, r.left()).lerp_towards(&shell::floating_rect(look, slot), np));
-                side_foot = Some(side.response.rect.with_min_y(screen.bottom() - self.bar_height()));
+                side_foot = side.as_ref().map(|side| side.response.rect.with_min_y(screen.bottom() - self.bar_height()));
             }
             let q = theme::anim_bool(&ctx, "queue-drawer", self.queue_open && !self.np_open, 0.25).min(1.0);
             if q > 0.01 && screen.width() < 1000.0 {
@@ -3195,9 +3195,9 @@ impl eframe::App for App {
                     .show(ui, |ui| ui.max_rect())
                     .inner;
                 // Now playing covers the sidebar: as it opens, the bar goes where it is without one.
-                let slot = r.with_min_x(r.left() - side.response.rect.width());
+                let slot = r.with_min_x(r.left() - side.as_ref().map_or(0.0, |side| side.response.rect.width()));
                 floating_slot = Some(shell::floating_rect_beside(look, slot, r.left()).lerp_towards(&shell::floating_rect(look, slot), np));
-                side_foot = Some(side.response.rect.with_min_y(screen.bottom() - self.bar_height()));
+                side_foot = side.as_ref().map(|side| side.response.rect.with_min_y(screen.bottom() - self.bar_height()));
             }
             let sheet = app_style.sheet.map_or((Color32::TRANSPARENT, 0), |[a, r]| (theme::glass(a), r as u8));
             let _content = egui::CentralPanel::default()
