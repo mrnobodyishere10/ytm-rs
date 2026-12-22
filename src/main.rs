@@ -4,14 +4,18 @@
 #[macro_use]
 mod i18n;
 mod appicon;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod autostart;
 mod fullscreen;
+mod dash;
 mod hls;
 mod proxy;
 mod quality;
 mod renderer;
 mod rtss;
 mod airplay;
+#[allow(dead_code)]
+mod android_bridge;
 mod chromecast;
 mod art;
 mod audio;
@@ -22,6 +26,7 @@ mod bidi;
 mod audio_cache;
 mod cache;
 mod canvas;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod deeplink;
 mod destination;
 mod discord;
@@ -41,10 +46,12 @@ mod lastfm;
 mod scrobble_store;
 #[cfg(test)]
 mod scrobble_tests;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod login;
 mod link;
 mod listenbrainz;
 mod locale;
+mod lookups;
 mod lyrics;
 mod lyrics_cache;
 #[cfg(target_os = "macos")]
@@ -60,9 +67,11 @@ mod open;
 mod opus;
 mod playlist_export;
 mod preset;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod recognize;
 mod remote;
 mod shader;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod sing;
 mod sources;
 mod sponsorblock;
@@ -77,8 +86,10 @@ mod tray;
 #[path = "android/tray.rs"]
 mod tray;
 mod trim;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod turnstile;
 mod ui;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod update;
 mod video;
 mod webmusic;
@@ -91,10 +102,13 @@ use std::sync::{Arc, OnceLock};
 
 use crossbeam_channel::unbounded;
 
-// One dependency name can't have two sources, so the Android stand-in for rfd (a crate
-// with the same calls and no dialogs) has its own name and takes rfd's here.
+// Android has no desktop file dialogs: the SAF-backed stand-in in
+// src/android/rfd.rs takes rfd's name and shape here.
 #[cfg(target_os = "android")]
-extern crate rfd_android as rfd;
+#[path = "android/rfd.rs"]
+pub(crate) mod rfd;
+#[cfg(not(target_os = "android"))]
+pub(crate) use ::rfd;
 
 /// Window size on first launch, and the smallest it may be (points).
 pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
@@ -125,6 +139,7 @@ fn android_main(app: android_activity::AndroidApp) {
             std::env::set_var("HOME", &dir);
         }
     }
+    android_bridge::init(&app);
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("ytm-rs"));
     if let Err(e) = app_main(app) {
         log::error!("ytm-rs ended with an error: {e}");

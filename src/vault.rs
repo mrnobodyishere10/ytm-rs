@@ -111,12 +111,41 @@ mod file {
     /// What the file holds. Its mode keeps other users out where files have one; on
     /// Windows they don't, so there it's encrypted to the signed-in Windows user, as the
     /// Credential Manager's entries are: another account or another PC can't read it.
-    #[cfg(not(windows))]
+    /// Android: AES-GCM with a key in the Android Keystore (via the Java
+    /// bridge), marked with a prefix so files written before this existed
+    /// (plaintext) still load and are rewritten sealed on the next save.
+    #[cfg(target_os = "android")]
+    const SEALED_PREFIX: &[u8] = b"AK1\0";
+
+    #[cfg(target_os = "android")]
+    fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
+        match crate::android_bridge::keystore_encrypt(secret) {
+            Some(sealed) => Ok([SEALED_PREFIX, &sealed].concat()),
+            // Keystore unavailable: keep the secret rather than lose the
+            // sign-in; it stays in the app sandbox with mode 0600.
+            None => {
+                log::warn!("Android Keystore unavailable; storing secret in app sandbox only");
+                Ok(secret.to_vec())
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        match sealed.strip_prefix(SEALED_PREFIX) {
+            Some(rest) => crate::android_bridge::keystore_decrypt(rest)
+                .ok_or_else(|| anyhow::anyhow!("could not decrypt the stored secret")),
+            // Written before Keystore sealing existed: plaintext.
+            None => Ok(sealed),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "android")))]
     fn seal(secret: &[u8]) -> anyhow::Result<Vec<u8>> {
         Ok(secret.to_vec())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "android")))]
     fn unseal(sealed: Vec<u8>) -> anyhow::Result<Vec<u8>> {
         Ok(sealed)
     }
