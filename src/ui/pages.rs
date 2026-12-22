@@ -2424,6 +2424,15 @@ impl SettingsTab {
         Self::About,
     ];
 
+    /// Whether this category means anything on this platform. Android has no
+    /// tray/mini window/app-icon picker/global hotkeys, and Discord Rich
+    /// Presence needs the desktop client, so those pages are not offered
+    /// there instead of showing controls that cannot work.
+    pub(super) fn available(self) -> bool {
+        !cfg!(target_os = "android")
+            || !matches!(self, Self::Mini | Self::AppIcon | Self::Discord | Self::Shortcuts)
+    }
+
     /// The categories under their group's heading.
     fn groups() -> [(&'static str, &'static [Self]); 4] {
         use SettingsTab::*;
@@ -2758,7 +2767,7 @@ fn settings_body(app: &mut App, ui: &mut Ui, rect: Rect) {
         egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(col);
             if filtering() {
-                for tab in SettingsTab::ALL {
+                for tab in SettingsTab::ALL.into_iter().filter(|t| t.available()) {
                     FILTER.with_borrow_mut(|f| f.tab = tab.label());
                     settings_tab(app, ui, tab);
                 }
@@ -2826,16 +2835,23 @@ fn settle_room(ctx: &egui::Context, needed: f32, fill: f32, h: f32) -> f32 {
 
 /// Picking a category ends a search: it's where you were looking to go.
 fn settings_open(app: &mut App, tab: SettingsTab) {
+    if !tab.available() {
+        return;
+    }
     app.settings_tab = tab;
     app.settings_query.clear();
     app.settings_page = true;
 }
 
 fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
+    if !tab.available() {
+        return;
+    }
     match tab {
         SettingsTab::Playback => {
             settings_playback(app, ui);
             settings_tempo(app, ui);
+            settings_remembered(app, ui);
             settings_sources(app, ui);
         }
         SettingsTab::Sound => settings_sound(app, ui),
@@ -2891,10 +2907,15 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
     let mut pick = None;
     egui::ScrollArea::vertical().id_salt("settings-nav").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        for (i, (group, tabs)) in SettingsTab::groups().into_iter().enumerate() {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if i == 0 { 24.0 } else { 34.0 }), Sense::hover());
+        let mut first_group = true;
+        for (group, tabs) in SettingsTab::groups() {
+            if !tabs.iter().any(|t| t.available()) {
+                continue;
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if first_group { 24.0 } else { 34.0 }), Sense::hover());
+            first_group = false;
             ui.painter().text(pos2(rect.left() + 10.0, rect.bottom() - 7.0), Align2::LEFT_BOTTOM, group, theme::semibold(12.0), theme::text_faint());
-            for &tab in tabs {
+            for &tab in tabs.iter().filter(|t| t.available()) {
                 let selected = !chevrons && !filtering() && tab == app.settings_tab;
                 if settings_nav_row(ui, tab, selected, chevrons, accent).clicked() {
                     pick = Some(tab);
@@ -3000,6 +3021,16 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
                     channel_picker(app, ui);
                 });
             }
+            divider(ui);
+            setting_row(ui, tr!("settings-music-premium"), Some(tr!("settings-music-premium-desc")), |ui| {
+                if toggle(ui, &mut app.music_premium, tr!("settings-music-premium")).changed() {
+                    app.backend.set_music_premium(app.music_premium);
+                    // Turned on: the signed-in player gets ready for the songs it now plays.
+                    if app.music_premium {
+                        app.backend.warm_signed_in();
+                    }
+                }
+            });
         } else {
             setting_row(ui, tr!("settings-not-signed-in"), Some(tr!("settings-not-signed-in-desc")), |ui| {
                 if busy {
@@ -3210,17 +3241,23 @@ fn source_error(e: crate::sources::AddError) -> &'static str {
 
 /// The user's sources, a row each in the order they're asked: its name and the host
 /// it's on (never the rest of its address, which can hold a token), with its switch and
-/// the buttons that move and remove it.
-fn source_rows(ui: &mut Ui, list: &[crate::sources::UserSource]) -> Option<SourceChange> {
-    let mut change = None;
+/// the buttons that move, remove and test it, and under it what `test` found, if that's
+/// the one tested. The change asked for, and which one is to be tested.
+fn source_rows(ui: &mut Ui, list: &[crate::sources::UserSource], test: &super::SourceTest) -> (Option<SourceChange>, Option<usize>) {
+    let (mut change, mut try_out) = (None, None);
+    let testing = matches!(test, Some((_, None)));
     for (i, s) in list.iter().enumerate() {
-        setting_row_wide(ui, &s.name, Some(&s.host()), 260.0, |ui| {
+        let row = setting_row_response(ui, &s.name, Some(&s.host()), 320.0, |ui| {
             let mut on = s.enabled;
             if toggle(ui, &mut on, &s.name).changed() {
                 change = Some(SourceChange::Switch(i, on));
             }
             if pill(ui, tr!("ui-remove"), None, false).clicked() {
                 change = Some(SourceChange::Remove(i));
+            }
+            // One at a time.
+            if ui.add_enabled_ui(!testing, |ui| pill(ui, tr!("settings-test"), None, false)).inner.clicked() {
+                try_out = Some(i);
             }
             if ui.add_enabled(i + 1 < list.len(), egui::Button::new("↓").min_size(vec2(28.0, 24.0))).on_hover_text(tr!("settings-lower")).clicked() {
                 change = Some(SourceChange::Swap(i, i + 1));
@@ -3229,9 +3266,23 @@ fn source_rows(ui: &mut Ui, list: &[crate::sources::UserSource]) -> Option<Sourc
                 change = Some(SourceChange::Swap(i, i - 1));
             }
         });
+        if let (Some(_), Some((_, found))) = (row, test.as_ref().filter(|(url, _)| *url == s.url)) {
+            let (text, color) = match found {
+                None => (tr!("settings-checking"), theme::text_dim()),
+                Some(Ok(())) => (tr!("settings-source-answered"), theme::text_dim()),
+                Some(Err(e)) => (source_error(*e), theme::RED),
+            };
+            widgets::note(ui, text, theme::regular(12.5), color);
+            ui.add_space(12.0);
+        }
         divider(ui);
     }
-    change
+    (change, try_out)
+}
+
+/// Let go of what a test of a source found once that source is gone from the list.
+fn forget_gone(test: &mut super::SourceTest, list: &[crate::sources::UserSource]) {
+    test.take_if(|(url, found)| found.is_some() && !list.iter().any(|s| s.url == *url));
 }
 
 /// Save the user's sources as changed, and say so if they couldn't be. The playing song
@@ -3288,7 +3339,12 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
         None => {}
     }
     let list = crate::sources::current();
-    let (mut change, mut add) = (None, false);
+    let test = {
+        let mut test = app.source_test.lock().unwrap();
+        forget_gone(&mut test, &list);
+        test.clone()
+    };
+    let (mut change, mut try_out, mut add) = (None, None, false);
     settings_section(ui, tr!("settings-sources"), None, None, |ui| {
         let note = if list.is_empty() { tr!("settings-sources-empty") } else { tr!("settings-sources-note") };
         if filter_show(ui, note) {
@@ -3297,7 +3353,7 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
             ui.add_space(12.0);
             divider(ui);
         }
-        change = source_rows(ui, &list);
+        (change, try_out) = source_rows(ui, &list, &test);
         if !list.is_empty() {
             setting_row(ui, tr!("settings-sources-downloads"), Some(tr!("settings-sources-downloads-desc")), |ui| {
                 let mut on = crate::sources::downloads();
@@ -3341,7 +3397,19 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
         change.apply(&mut changed);
         if save_sources(app, &changed) {
             app.source_note = None;
+            // (One that's still running goes on, and is said when it's done.)
+            app.source_test.lock().unwrap().take_if(|(_, found)| found.is_some());
         }
+    }
+    if let Some(s) = try_out.and_then(|i| list.get(i)) {
+        // Off this thread, as the check of one being added is.
+        let (slot, b, url) = (app.source_test.clone(), app.backend.clone(), s.url.clone());
+        *slot.lock().unwrap() = Some((url.clone(), None));
+        app.backend.spawn(async move {
+            let found = crate::sources::test(&url).await;
+            *slot.lock().unwrap() = Some((url, Some(found)));
+            b.wake();
+        });
     }
     if add {
         // Asked off this thread: the page stays as it is until the answer comes.
@@ -3739,7 +3807,7 @@ fn settings_storage(app: &mut App, ui: &mut Ui) {
             }
             if pill(ui, tr!("settings-export-history"), None, false).clicked() {
                 let path = super::picking(|| {
-                    rfd::FileDialog::new().set_title(tr!("settings-export-history")).add_filter("JSON Lines", &["jsonl"]).set_file_name("listening history.jsonl").save_file()
+                    crate::rfd::FileDialog::new().set_title(tr!("settings-export-history")).add_filter("JSON Lines", &["jsonl"]).set_file_name("listening history.jsonl").save_file()
                 });
                 if let Some(path) = path {
                     app.listening.export(path);
@@ -4433,6 +4501,9 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+        // Android has no tray: Back/backgrounding is the system's, and the
+        // playback notification is the way back in.
+        if !cfg!(target_os = "android") {
         divider(ui);
         // On some Linux desktops a click on the icon opens its menu.
         let how = if cfg!(target_os = "linux") {
@@ -4454,6 +4525,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
             setting_row(ui, tr!("settings-tray-click-plays"), Some(tr!("settings-tray-click-plays-desc")), |ui| {
                 toggle(ui, &mut app.tray_click_plays, tr!("settings-tray-click-plays"));
             });
+        }
         }
         if crate::autostart::supported() {
             use crate::autostart::Start;
@@ -4537,6 +4609,7 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
+        if !cfg!(target_os = "android") {
         let api = crate::renderer::api_name();
         let title = tr!("settings-draw-with", api = api);
         let desc = tr!("extra-renderer-desc", api = api);
@@ -4549,6 +4622,7 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        }
         if cfg!(windows) {
             divider(ui);
             let title = tr!("settings-disable-rtss");
@@ -4561,7 +4635,9 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-        divider(ui);
+        if !cfg!(target_os = "android") {
+            divider(ui);
+        }
         setting_row(ui, tr!("settings-settings-file"), Some(tr!("settings-settings-file-desc")), |ui| {
             if pill(ui, tr!("settings-import-settings"), None, false).clicked() {
                 app.pick_settings_import(ui.ctx());
@@ -4785,6 +4861,18 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 
 /// Settings › Updates.
 fn settings_updates(app: &mut App, ui: &mut Ui) {
+    if cfg!(target_os = "android") {
+        settings_section(ui, tr!("settings-updates"), None, None, |ui| {
+            setting_row(ui, tr!("settings-status"), Some(&tr!("settings-version", version = crate::update::current_version())), |_| {});
+            divider(ui);
+            setting_row(ui, tr!("settings-updates"), Some(tr!("settings-updates-android")), |ui| {
+                if pill(ui, tr!("settings-updates-android-open"), Some(icon::SPARKLES), false).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/mrnobodyishere10/ytm-rs/releases"));
+                }
+            });
+        });
+        return;
+    }
     let state = app.updater.as_ref().map(|u| u.state());
     let installed = super::updatable();
     let (mut check, mut restart, mut channel) = (false, false, None);
@@ -5536,7 +5624,7 @@ fn speaker_row(ui: &mut Ui, r: &crate::destination::Receiver, selected: bool, st
 
 /// A menu row with a switch at its end, and `hint` under its label: a click anywhere on it
 /// turns `on` over. One control; the switch is only drawn, as in the lyrics menu's.
-fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<&str>) -> egui::Response {
+pub(super) fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<&str>) -> egui::Response {
     // The label and hint wrap: in some languages they don't fit on one line beside the switch.
     let w = ui.available_width();
     let label_g = ui.painter().layout(label.to_owned(), theme::regular(14.0), theme::text(), w - 89.0);
@@ -5558,7 +5646,7 @@ fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<
     let track = Rect::from_center_size(pos2(rect.right() - 27.0, rect.top() + 17.0), vec2(32.0, 18.0));
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     ui.painter().rect_filled(track, 9.0, theme::lerp_color(theme::glass(0.16 + 0.06 * h), accent, t));
-    ui.painter().circle_filled(pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, t), track.center().y), 7.0, Color32::WHITE);
+    ui.painter().circle_filled(pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, t), track.center().y), 7.0, if t < 0.5 { Color32::WHITE } else { knob_on(accent) });
     let x = rect.left() + 38.0;
     widgets::icon_at(ui, pos2(rect.left() + 20.0, rect.top() + 17.0), mark, 15.0, theme::text_dim());
     let label_h = label_g.size().y;
@@ -5567,6 +5655,12 @@ fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<
         ui.painter().galley(pos2(x, rect.top() + 9.0 + label_h), g, theme::text_faint());
     }
     resp
+}
+
+/// A switched-on switch's knob: on a pale accent a white one would vanish into its track.
+fn knob_on(accent: Color32) -> Color32 {
+    let pale = accent.r() as u32 + accent.g() as u32 + accent.b() as u32 > 620;
+    if pale { Color32::from_gray(24) } else { Color32::WHITE }
 }
 
 /// An equalizer preset's name (`eq::PRESETS`'), in the app's language.
@@ -5599,6 +5693,9 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                 app.set_eq();
             }
         });
+        // Whether the equalizer is on or off: off can be what the song is to have.
+        divider(ui);
+        remember_song_row(app, ui);
         ui.add_enabled_ui(app.eq_on, |ui| {
             divider(ui);
             setting_row(ui, tr!("settings-preset"), None, |ui| {
@@ -5678,8 +5775,82 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+            divider(ui);
+            remember_song_row(app, ui);
         });
     });
+}
+
+/// "Remember for this song", in the equalizer's and the speed's settings: one switch, as
+/// both are remembered together.
+fn remember_song_row(app: &mut App, ui: &mut Ui) {
+    let own = app.song_sound.is_own();
+    // Which song that is: Settings can cover the player.
+    let title = app.current().map(|t| t.title.clone());
+    ui.add_enabled_ui(title.is_some(), |ui| {
+        setting_row(ui, tr!("player-remember-song"), title.as_deref(), |ui| {
+            let mut on = own;
+            if toggle(ui, &mut on, tr!("player-remember-song")).changed() {
+                app.set_song_remembered(on);
+            }
+        });
+    });
+}
+
+/// Settings › Playback › Remembered songs: those with a sound of their own, and what it
+/// is, each with a button that forgets it. Only once there are any.
+fn settings_remembered(app: &mut App, ui: &mut Ui) {
+    // Before "Show all".
+    const SHOWN: usize = 8;
+    let count = app.song_sound.songs().len();
+    if count == 0 {
+        return;
+    }
+    let all_id = egui::Id::unique("remembered-songs-all");
+    // A search looks through all of them.
+    let all = filtering() || ui.data(|d| d.get_temp(all_id).unwrap_or(false));
+    settings_section(ui, tr!("settings-remembered-songs"), None, None, |ui| {
+        let mut forget = None;
+        for (i, song) in app.song_sound.songs().take(if all { count } else { SHOWN }).enumerate() {
+            if i > 0 {
+                divider(ui);
+            }
+            let desc = std::iter::once(song.artist.clone()).filter(|a| !a.is_empty()).chain(remembered_parts(song)).collect::<Vec<_>>().join(" · ");
+            setting_row(ui, &song.title, Some(&desc), |ui| {
+                if widgets::pill(ui, tr!("settings-remembered-forget"), None, false).clicked() {
+                    forget = Some(song.clone());
+                }
+            });
+        }
+        if let Some(song) = forget {
+            app.forget_song(&song);
+        }
+        if count > 1 {
+            divider(ui);
+            setting_row(ui, &tr!("settings-remembered-count", count = count), None, |ui| {
+                if widgets::pill(ui, tr!("settings-remembered-forget-all"), None, false).clicked() {
+                    app.forget_all_songs();
+                }
+                if !all && count > SHOWN && widgets::pill(ui, tr!("nav-show-all"), None, false).clicked() {
+                    ui.data_mut(|d| d.insert_temp(all_id, true));
+                }
+            });
+        }
+    });
+}
+
+/// What a remembered song is set to: "1.25×", "Reverb 40%", "Equalizer: Rock".
+fn remembered_parts(song: &super::song_sound::Saved) -> Vec<String> {
+    use crate::audio::eq;
+    let tempo = song.tempo.unwrap_or_default();
+    let mut parts: Vec<_> = super::shell::tempo_parts(tempo.speed, tempo.transpose, tempo.reverb).collect();
+    let preset = if song.eq.on {
+        eq::preset_name(&song.eq.gains).map_or(tr!("settings-custom"), eq_preset_label)
+    } else {
+        tr!("ui-off")
+    };
+    parts.push(tr!("settings-remembered-eq", preset = preset));
+    parts
 }
 
 pub(super) fn tempo_in_jam() -> &'static str {
@@ -6075,9 +6246,7 @@ pub(super) fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     let knob_r = tl.knob.unwrap_or(20.0) / 2.0;
     let knob = pos2(egui::lerp(rect.left() + th / 2.0..=rect.right() - th / 2.0, t), rect.center().y);
     ui.painter().circle_filled(knob + vec2(0.0, 1.0), knob_r, theme::shade(0.25 * fade));
-    // On a pale accent a white knob would vanish into its track.
-    let pale = accent.r() as u32 + accent.g() as u32 + accent.b() as u32 > 620 && !tl.on_outline;
-    let on_knob = if pale { Color32::from_gray(24) } else { Color32::WHITE };
+    let on_knob = if tl.on_outline { Color32::WHITE } else { knob_on(accent) };
     ui.painter().circle_filled(knob, knob_r, theme::with_alpha(if tl.outline && t < 0.5 { theme::text_dim() } else if t < 0.5 { Color32::WHITE } else { on_knob }, fade));
     resp
 }
@@ -6828,6 +6997,11 @@ mod source_settings_tests {
 
     /// All the text drawn for the rows of `list`, in a search for `q`.
     fn rows_drawn(list: &[UserSource], q: &str) -> String {
+        rows_tested(list, q, &None)
+    }
+
+    /// `rows_drawn`, with a `test` of one of them.
+    fn rows_tested(list: &[UserSource], q: &str, test: &super::super::SourceTest) -> String {
         fn text(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => {
@@ -6842,7 +7016,7 @@ mod source_settings_tests {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut output = ctx.run_ui(raw, |ui| {
             FILTER.set(SettingsFilter { words: q.to_lowercase().split_whitespace().map(str::to_owned).collect(), ..Default::default() });
-            settings_section(ui, "Sources", None, None, |ui| assert_eq!(source_rows(ui, list), None));
+            settings_section(ui, "Sources", None, None, |ui| assert_eq!(source_rows(ui, list, test), (None, None)));
             FILTER.take();
         });
         output.textures_delta.clear();
@@ -6868,6 +7042,71 @@ mod source_settings_tests {
         assert!(drawn.contains("127.0.0.1") && !drawn.contains("My server"), "{drawn:?}");
         // With none, there are no rows.
         assert!(!rows_drawn(&[], "").contains("example.com"));
+    }
+
+    /// What a test found is said under the source it was of, wherever that has moved to, and
+    /// under no other; one of a source that's gone isn't said at all.
+    #[test]
+    fn a_test_is_said_under_the_source_it_was_of() {
+        let list = [source("https://example.com/t0ken", "First"), source("https://example.org/priv4te", "Second")];
+        let turned = [list[1].clone(), list[0].clone()];
+        let answered = tr!("settings-source-answered");
+        for (found, said) in [(None, tr!("settings-checking")), (Some(Ok(())), answered), (Some(Err(AddError::Declined)), source_error(AddError::Declined))] {
+            let test = Some((list[1].url.clone(), found));
+            let drawn = rows_tested(&list, "", &test);
+            assert_eq!(drawn.matches(said).count(), 1, "{drawn:?}");
+            assert!(drawn.find(said) > drawn.find("Second"), "{drawn:?}");
+            let drawn = rows_tested(&turned, "", &test);
+            assert!(drawn.find(said) > drawn.find("Second") && drawn.find(said) < drawn.find("First"), "{drawn:?}");
+            for secret in ["t0ken", "priv4te", "https://"] {
+                assert!(!drawn.contains(secret), "{secret} is in {drawn:?}");
+            }
+            // Nor where a search leaves its source out, or its source is gone.
+            assert!(!rows_tested(&list, "first", &test).contains(said));
+            assert!(!rows_tested(&list[..1], "", &test).contains(said));
+        }
+        // It's let go of then, once it's done; while it runs no other is started.
+        let done = Some((list[1].url.clone(), Some(Ok(()))));
+        for (test, list, kept) in [(done.clone(), &list[..], true), (done, &list[..1], false), (Some((list[1].url.clone(), None)), &list[..1], true)] {
+            let mut test = test;
+            forget_gone(&mut test, list);
+            assert_eq!(test.is_some(), kept);
+        }
+    }
+
+    /// Test asks for the source of its row to be tested, and for no change to the list; while
+    /// one runs, no row's does anything. The buttons keep clear of the name and the host in
+    /// the smallest window.
+    #[test]
+    fn a_test_is_asked_for_by_its_row_one_at_a_time() {
+        let list = [source("https://example.com/a", "First"), source("https://example.org/b", "Second")];
+        // The smallest window, less the page's margins and the card's.
+        let w = crate::MIN_SIZE[0] - 48.0 - 40.0;
+        let running = Some((list[0].url.clone(), None));
+        for (test, asked) in [(&None, Some(1)), (&running, None)] {
+            let ctx = egui::Context::default();
+            let (mut at, mut got) = (egui::Pos2::ZERO, Vec::new());
+            for frame in 0..6 {
+                let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                let events = match frame {
+                    3 => vec![egui::Event::PointerMoved(at), press(true)],
+                    4 => vec![press(false)],
+                    _ => Vec::new(),
+                };
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 600.0))), events, ..Default::default() };
+                let mut output = ctx.run_ui(raw, |ui| got.push(source_rows(ui, &list, test)));
+                output.textures_delta.clear();
+                let texts: Vec<(String, Rect)> = output.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect())) } else { None }).collect();
+                let of = |said: &str| texts.iter().filter(|(text, _)| text == said).map(|(_, r)| *r).collect::<Vec<_>>();
+                let buttons = of(tr!("settings-test"));
+                assert_eq!(buttons.len(), 2, "{texts:?}");
+                at = buttons[1].center();
+                let left = of("↑")[1].left();
+                assert!(left > of("example.org")[0].right() && left > 200.0 && buttons[1].right() < w, "{texts:?}");
+            }
+            assert!(got.iter().all(|(change, _)| change.is_none()));
+            assert_eq!(got.iter().filter_map(|(_, test)| *test).collect::<Vec<_>>(), asked.into_iter().collect::<Vec<_>>());
+        }
     }
 
     #[test]
