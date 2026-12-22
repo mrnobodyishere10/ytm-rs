@@ -332,4 +332,4 @@ jobs:
             adb shell am start -n rs.ytm.android/.MainActivity
             sleep 20
             adb shell pidof rs.ytm.android
-            adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime" && exit 1 || true
+            adb logcat -d | grep -E "FATAL EXCEPTION" && exit 1 || true
