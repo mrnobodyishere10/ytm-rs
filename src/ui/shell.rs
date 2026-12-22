@@ -1491,10 +1491,11 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             app.suggest_due = Some(ui.input(|i| i.time));
         }
         // Recognize song, at the box's end: in the accent while it listens, and a click stops it.
-        // Not on Android: there's no system-audio/microphone capture path there yet.
+        // Android listens through the microphone instead of the system output.
         let busy = app.recognize.busy();
-        if !cfg!(target_os = "android") {
-        let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(30.0));
+        {
+        let touch = if cfg!(target_os = "android") { 48.0 } else { 30.0 };
+        let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(touch));
         let name = if busy { crate::tr!("recognize-cancel") } else { crate::tr!("recognize-overline") };
         let resp = named(ui.interact(b, ui.scope_id().with("search-recognize"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -1508,7 +1509,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
         }
         if clearable {
-            let clear_x = if cfg!(target_os = "android") { 25.0 } else { 57.0 };
+            let clear_x = 57.0;
             let x = Rect::from_center_size(pos2(rect.right() - clear_x, rect.center().y), Vec2::splat(30.0));
             let resp = named(ui.interact(x, ui.scope_id().with("search-clear"), Sense::click()), crate::tr!("nav-clear-search")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
