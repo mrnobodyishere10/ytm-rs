@@ -2,6 +2,9 @@
 //! A child process of the app's own binary, so ONNX Runtime (and DirectML, and the model's
 //! memory) is only ever loaded here, and all of it goes back to the system when the app
 //! stops it. It reads segments from stdin and writes their vocals to stdout (`proto`).
+//! Android can't run a child from the app's data, so there the same separation runs on a
+//! thread in the app (`client::ThreadConn`); the runtime library itself is still only
+//! downloaded on demand and loaded from Sing's folder.
 
 use std::ffi::OsString;
 use std::io::{BufReader, BufWriter};
@@ -61,7 +64,7 @@ fn main(args: &[OsString]) -> anyhow::Result<()> {
 }
 
 /// Nice the worker on Linux and macOS (on Windows the app starts it below normal).
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(unix)]
     // SAFETY: setpriority on this process only.
     unsafe {
@@ -87,7 +90,7 @@ fn end_with_app() {
 }
 
 /// One segment at the song's `rate` in, its vocal at the same rate out.
-fn separate(sep: &mut Mdx, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+pub(crate) fn separate(sep: &mut Mdx, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
     let n = l.len();
     if n == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -122,7 +125,7 @@ pub fn resample(l: &[f32], r: &[f32], from: u32, to: u32) -> anyhow::Result<(Vec
 
 /// MDX-Net: the STFT is outside the graph. Input and output `[1, 4, dim_f, dim_t]` with
 /// channels (L re, L im, R re, R im), periodic Hann, hop 1024, centered (reflect pad).
-struct Mdx {
+pub(crate) struct Mdx {
     s: Session,
     m: &'static Model,
     fwd: Arc<dyn RealToComplex<f32>>,
@@ -133,14 +136,24 @@ struct Mdx {
 }
 
 impl Mdx {
-    fn load(runtime: &Path, model_file: &Path, m: &'static Model, ep: Ep, threads: usize) -> anyhow::Result<Self> {
+    pub(crate) fn load(runtime: &Path, model_file: &Path, m: &'static Model, ep: Ep, threads: usize) -> anyhow::Result<Self> {
         let lib = runtime.join(super::install::RUNTIME_LIB);
         if ep == Ep::DirectMl {
             ort::util::preload_dylib(runtime.join("DirectML.dll")).map_err(|e| anyhow!("{e}")).context("load DirectML.dll")?;
         }
-        let env = ort::init_from(&lib).map_err(|e| anyhow!("load {}: {e}", lib.display()))?.with_name("ytm-rs-sing").build().map_err(|e| anyhow!("{e}"))?;
+        // ort allows one environment per process, ever: kept here, so a worker started
+        // again in the app (Android) or with the other model reuses it. In the child
+        // process this changes nothing.
+        static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+        let env = match ENV.get() {
+            Some(env) => env,
+            None => {
+                let built = ort::init_from(&lib).map_err(|e| anyhow!("load {}: {e}", lib.display()))?.with_name("ytm-rs-sing").build().map_err(|e| anyhow!("{e}"))?;
+                ENV.get_or_init(|| built)
+            }
+        };
         let e = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow!("{e}");
-        let mut b = Session::builder(&env)
+        let mut b = Session::builder(env)
             .map_err(|e| anyhow!("{e}"))?
             .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
             .map_err(e)?

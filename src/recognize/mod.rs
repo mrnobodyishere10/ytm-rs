@@ -1,5 +1,6 @@
-//! "Recognize song": listen to what the computer is playing, ask Shazam what it is, and
-//! find it on YouTube Music. Experimental: Shazam's endpoint is unofficial.
+//! "Recognize song": listen to what is playing (on Android, through the microphone), ask
+//! Shazam what it is, and find it on YouTube Music. Experimental: Shazam's endpoint is
+//! unofficial. The fingerprint is made here; matching is Shazam's server.
 //!
 //! It records for up to 12 s and asks at 4, 8 and 12 (each time about all it has heard),
 //! stopping at the first answer, as Shazam's own apps do.
@@ -50,6 +51,9 @@ pub enum Problem {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     HeadsetOutput,
     NoDevice,
+    /// Android: the microphone couldn't be opened (no permission, or none there).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Microphone,
     NothingPlaying,
     DeviceChanged,
     Offline,

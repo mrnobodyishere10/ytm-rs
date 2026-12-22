@@ -746,6 +746,5 @@ settings-sing-remove = Remove
 settings-sing-removed = Removed Sing's download
 settings-sing-remove-failed = Couldn't remove all of Sing's download: { $error }
 
-recognize-android-unavailable = Recognize song isn't available in the Android app yet.
 settings-updates-android = Android builds update by installing the newer APK from the project's releases.
 settings-updates-android-open = Open releases

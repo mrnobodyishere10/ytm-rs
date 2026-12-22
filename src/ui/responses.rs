@@ -81,7 +81,10 @@ impl App {
                         // second Back at the root sends the app to the
                         // background (playback keeps going in the service).
                         let mut last = LAST_BACK.lock().unwrap();
-                        let again = last.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                        // "Keep playing in the background" on: one Back is
+                        // enough, as closing to the tray is on desktop.
+                        let again = self.close_to_tray
+                            || last.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                         if again {
                             *last = None;
                             crate::android_bridge::move_to_back();

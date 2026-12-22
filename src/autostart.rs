@@ -6,7 +6,9 @@
 //! Windows: a value under `HKCU\…\CurrentVersion\Run`. Linux: an entry in
 //! `~/.config/autostart`, the desktops' shared place for it. macOS: a launch agent in
 //! `~/Library/LaunchAgents`. In a Flatpak the app can't write either, so the setting
-//! isn't offered there.
+//! isn't offered there. Android has no sign-in, so the setting opens the app after a
+//! reboot instead: the choice is stored for the boot receiver, which starts the app
+//! with an `autostart` intent extra in place of [`FLAG`].
 
 use std::path::{Path, PathBuf};
 
@@ -40,27 +42,40 @@ impl Start {
     }
 }
 
-/// Whether the system started this launch (see [`FLAG`]).
+/// Whether the system started this launch (see [`FLAG`]; on Android, the boot
+/// receiver's `autostart` extra, read through the Java bridge).
 pub fn launched() -> bool {
-    std::env::args_os().skip(1).any(|a| a == FLAG)
+    crate::android_bridge::was_boot_launched() || std::env::args_os().skip(1).any(|a| a == FLAG)
 }
 
 /// Whether the app can put itself in the system's list here.
 pub fn supported() -> bool {
-    // Android has no sign-in autostart to offer.
-    !cfg!(target_os = "android") && !crate::update::flatpak()
+    cfg!(target_os = "android") || !crate::update::flatpak()
 }
 
 /// Have the system start this copy when the user signs in, or no longer. Copies share
-/// the one entry, so the last one that set it is the one that starts.
+/// the one entry, so the last one that set it is the one that starts. On Android this
+/// stores the choice for the boot receiver instead; there is no entry to write.
 pub fn set(on: bool) -> anyhow::Result<()> {
-    let exe = exe()?;
     log::info!("open when signing in: {}", if on { "on" } else { "off" });
-    imp::set(on, &exe)
+    #[cfg(target_os = "android")]
+    {
+        if crate::android_bridge::set_boot_start(on) {
+            Ok(())
+        } else {
+            anyhow::bail!("couldn't store the boot-start setting")
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let exe = exe()?;
+        imp::set(on, &exe)
+    }
 }
 
 /// The file to start: the AppImage rather than the binary mounted from it for this run,
 /// and Nix's wrapper rather than the binary it sets up GTK for.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn exe() -> anyhow::Result<PathBuf> {
     let exe = if crate::update::appimage() {
         std::env::var_os("APPIMAGE")
@@ -143,7 +158,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "android")))]
 mod imp {
     pub fn set(_: bool, _: &std::path::Path) -> anyhow::Result<()> {
         anyhow::bail!("not supported here")

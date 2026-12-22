@@ -2,9 +2,10 @@
 //! model, into `<data>/sing/`. Each file is pinned to its SHA-256, written as `.part` and
 //! renamed into place once it checks out, so a file that's there is a whole, checked one.
 //!
-//! ONNX Runtime and DirectML come from their NuGet packages. Those are large (DirectML's is
-//! 200 MB) for the one library wanted from each, so only that file's bytes are fetched:
-//! the zip's directory from its end, then the file's compressed bytes, by HTTP range.
+//! ONNX Runtime and DirectML come from their NuGet packages (on Android, ONNX Runtime
+//! from its Maven AAR). Those are large (DirectML's is 200 MB) for the one library wanted
+//! from each, so only that file's bytes are fetched: the zip's directory from its end,
+//! then the file's compressed bytes, by HTTP range.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -82,7 +83,40 @@ pub const RUNTIME: Option<Runtime> = Some(Runtime {
     dir: "onnxruntime-1.24.4",
     assets: &[Asset { file: "libonnxruntime.dylib", url: ORT_CPU, entry: Some("runtimes/osx-arm64/native/libonnxruntime.dylib"), size: 35_451_632, download: 9_742_969, sha256: "0db33e160224e480c17932799d1dfaea59853b8e722b57bf61932c87e03586f0" }],
 });
-#[cfg(not(any(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "macos", target_arch = "aarch64"))))]
+// Android: the AAR's library, downloaded like the others and loaded from Sing's folder
+// (dlopen from the app's own data is allowed; running a child process from it is not, so
+// the worker is a thread there: client.rs). 1.24.3 is the newest 1.24 on Maven; the
+// desktop packages are 1.24.4.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub const RUNTIME: Option<Runtime> = Some(Runtime {
+    dir: "onnxruntime-1.24.3-android",
+    assets: &[Asset {
+        file: "libonnxruntime.so",
+        url: "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.24.3/onnxruntime-android-1.24.3.aar",
+        entry: Some("jni/arm64-v8a/libonnxruntime.so"),
+        size: 25_831_632,
+        download: 9_448_665,
+        sha256: "4d2318b3849abb8862133d3068fc7e807ed8b2671cc6d83657fff2fcb9e1caad",
+    }],
+});
+#[cfg(all(target_os = "android", target_arch = "x86_64"))]
+pub const RUNTIME: Option<Runtime> = Some(Runtime {
+    dir: "onnxruntime-1.24.3-android",
+    assets: &[Asset {
+        file: "libonnxruntime.so",
+        url: "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.24.3/onnxruntime-android-1.24.3.aar",
+        entry: Some("jni/x86_64/libonnxruntime.so"),
+        size: 31_316_520,
+        download: 11_217_501,
+        sha256: "2328d9481be5869dd8c4be96eb57b38a0105db17f1fe696a903c02a0988f0bd9",
+    }],
+});
+#[cfg(not(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "android", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
 pub const RUNTIME: Option<Runtime> = None;
 
 #[cfg(windows)]

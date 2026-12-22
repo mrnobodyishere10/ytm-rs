@@ -222,6 +222,29 @@ impl Palette {
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
+
+    /// Open it as Ctrl+K does: a blank query, the list from its top. The phone's
+    /// bottom navigation's Search item opens it this way.
+    pub(super) fn open(&mut self) {
+        if !self.open {
+            self.open = true;
+            self.query.clear();
+            self.selected = 0;
+            self.fresh = true;
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        self.open = false;
+    }
+
+    pub(super) fn toggle(&mut self) {
+        if self.open {
+            self.close();
+        } else {
+            self.open();
+        }
+    }
 }
 
 /// Ctrl+K opens and closes it. Taken before any text box sees it: there, it would delete
@@ -316,18 +339,14 @@ fn entries(app: &App) -> Vec<Entry> {
     };
     add(Group::Actions, act(Act::Repeat), label, "", glyph);
     add(Group::Actions, act(Act::Queue), if app.queue_shown() { crate::tr!("player-hide-queue") } else { crate::tr!("player-show-queue") }, "Q", icon::LIST_MUSIC);
-    if !cfg!(target_os = "android") {
-        add(Group::Actions, act(Act::Mini), crate::tr!("settings-mini-player"), "Ctrl + M", icon::PICTURE_IN_PICTURE);
-    }
+    add(Group::Actions, act(Act::Mini), crate::tr!("settings-mini-player"), if cfg!(target_os = "android") { "" } else { "Ctrl + M" }, icon::PICTURE_IN_PICTURE);
     let jam = match (app.jam.active(), app.jam.is_host()) {
         (false, _) => crate::tr!("jam-start"),
         (true, true) => crate::tr!("jam-end"),
         (true, false) => crate::tr!("jam-leave"),
     };
     add(Group::Actions, act(Act::Jam), jam, "", icon::USERS);
-    if !cfg!(target_os = "android") {
-        add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
-    }
+    add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
     if app.logged_in {
         add(Group::Actions, act(Act::NewPlaylist), crate::tr!("ui-new-playlist"), "", icon::LIST_PLUS);
     }

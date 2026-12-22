@@ -1,13 +1,18 @@
-//! Starting, talking to and stopping the Sing worker (`worker.rs`). One worker at a time,
+//! Starting, talking to and stopping the Sing worker (`worker.rs`; on Android a thread
+//! in the app instead of a child process). One worker at a time,
 //! shared by every song that needs vocals. A worker that crashes, hangs (a GPU reset) or
 //! can't start on the GPU is replaced by one on the CPU, which is remembered.
 
+#[cfg(not(target_os = "android"))]
 use std::io::{BufReader, BufWriter};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Child;
+#[cfg(not(target_os = "android"))]
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 
+#[cfg(not(target_os = "android"))]
 use super::proto;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,12 +134,14 @@ impl Client {
 }
 
 /// The worker process, killed when dropped.
+#[cfg(not(target_os = "android"))]
 pub struct ChildConn {
     child: Arc<Mutex<Child>>,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for ChildConn {
     fn drop(&mut self) {
         let mut c = self.child.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,6 +150,7 @@ impl Drop for ChildConn {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl ChildConn {
     /// How the worker ended, if it has (it may take a moment after its pipe breaks).
     fn exit(&self) -> String {
@@ -156,6 +164,7 @@ impl ChildConn {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Conn for ChildConn {
     fn separate(&mut self, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
         let res = proto::write_request(&mut self.stdin, rate, l, r).context("sing: write to the worker").and_then(|()| proto::read_vocal(&mut self.stdout, l.len()).context("sing: read from the worker"));
@@ -207,8 +216,73 @@ pub fn threads() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 4)
 }
 
+/// Android: the worker as a thread in the app. A child process can't be run from the
+/// app's own data there (exec is denied from Android 10 on), but the downloaded runtime
+/// library can be loaded from it. The model is loaded on the thread and freed when it
+/// ends; the runtime library stays mapped for the process's life, as a loaded library
+/// does. A hung segment can't be killed the way a process can: it times out here and
+/// the thread is left to finish (or not) on its own.
+#[cfg(target_os = "android")]
+pub struct ThreadConn {
+    jobs: std::sync::mpsc::Sender<ThreadJob>,
+}
+
+#[cfg(target_os = "android")]
+type ThreadJob = (u32, Vec<f32>, Vec<f32>, std::sync::mpsc::Sender<anyhow::Result<(Vec<f32>, Vec<f32>)>>);
+
+#[cfg(target_os = "android")]
+impl Conn for ThreadConn {
+    fn separate(&mut self, rate: u32, l: &[f32], r: &[f32]) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.jobs.send((rate, l.to_vec(), r.to_vec(), tx)).map_err(|_| anyhow::anyhow!("sing: the worker stopped"))?;
+        // A segment is some six seconds of song; well past that, it is hung.
+        rx.recv_timeout(std::time::Duration::from_secs(60)).map_err(|_| anyhow::anyhow!("sing: the worker didn't answer"))?
+    }
+}
+
 /// Start a worker on `ep` and wait for it to load its model. `killer` gets its process,
-/// for a watchdog to kill a hung one (its pipes then end with an error).
+/// for a watchdog to kill a hung one (its pipes then end with an error). On Android
+/// there is no process to kill, so `killer` is left alone.
+#[cfg(target_os = "android")]
+pub fn spawn_child(ep: Ep, m: &super::Model, _killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
+    let dir = super::dir();
+    let runtime = super::install::runtime_dir(&dir);
+    let model = super::install::model_path(&dir, m);
+    let (jobs, rx) = std::sync::mpsc::channel::<ThreadJob>();
+    let (ready, loaded) = std::sync::mpsc::channel::<anyhow::Result<()>>();
+    let id = m.id;
+    std::thread::Builder::new()
+        .name("sing-worker".into())
+        .spawn(move || {
+            super::worker::lower_priority();
+            let mut sep = match super::worker::Mdx::load(&runtime, &model, m, ep, threads()) {
+                Ok(sep) => {
+                    let _ = ready.send(Ok(()));
+                    sep
+                }
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            while let Ok((rate, l, r, answer)) = rx.recv() {
+                let res = super::worker::separate(&mut sep, rate, &l, &r);
+                let failed = res.is_err();
+                let _ = answer.send(res);
+                // As the child worker ends on a failed segment, so does this: the next
+                // segment starts a fresh one.
+                if failed {
+                    break;
+                }
+            }
+        })
+        .context("sing: start the worker")?;
+    loaded.recv().map_err(|_| anyhow::anyhow!("sing: the worker didn't start"))??;
+    log::info!("sing: worker running on {} with {id}", ep.arg());
+    Ok(Box::new(ThreadConn { jobs }))
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn spawn_child(ep: Ep, m: &super::Model, killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
     let dir = super::dir();
     let runtime = super::install::runtime_dir(&dir);

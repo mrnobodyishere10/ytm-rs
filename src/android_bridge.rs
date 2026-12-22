@@ -196,6 +196,19 @@ mod imp {
         call_bool("shareText", "(Ljava/lang/String;)Z", &[Arg::Str(text)])
     }
 
+    /// Share what's playing through the Android share sheet ("Title — Artist"
+    /// plus the link), the honest equivalent of desktop Discord Rich
+    /// Presence: its local IPC pipe has no Android counterpart, so the
+    /// listener picks Discord in the sheet. False when there is nothing to
+    /// share or no activity to show the sheet from.
+    pub fn share_now_playing(title: &str, artist: &str, url: &str) -> bool {
+        call_bool(
+            "shareNowPlaying",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[Arg::Str(title), Arg::Str(artist), Arg::Str(url)],
+        )
+    }
+
     pub fn toast(message: &str) {
         call_void("toast", "(Ljava/lang/String;)V", &[Arg::Str(message)]);
     }
@@ -224,6 +237,61 @@ mod imp {
 
     pub fn request_notification_permission() {
         call_void("requestNotificationPermission", "()V", &[]);
+    }
+
+    /// Show the named launcher icon ("default", "light" or "accent") by
+    /// switching activity-aliases. False for an unknown name.
+    pub fn set_app_icon(name: &str) -> bool {
+        call_bool("setAppIcon", "(Ljava/lang/String;)Z", &[Arg::Str(name)])
+    }
+
+    /// The launcher icon now showing: "default", "light" or "accent".
+    pub fn get_app_icon() -> String {
+        call_string("getAppIcon", "()Ljava/lang/String;", &[]).unwrap_or_else(|| "default".to_owned())
+    }
+
+    /// "Open when you sign in" on Android: store the choice BootReceiver
+    /// reads after a reboot. False when Java could not store it.
+    pub fn set_boot_start(on: bool) -> bool {
+        call_bool("setBootStart", "(Z)Z", &[Arg::Bool(on)])
+    }
+
+    /// The stored boot-start choice; off until the user turns it on.
+    pub fn boot_start() -> bool {
+        call_bool("bootStart", "()Z", &[])
+    }
+
+    /// Whether BootReceiver started this launch (the `autostart` extra).
+    pub fn was_boot_launched() -> bool {
+        call_bool("wasBootLaunched", "()Z", &[])
+    }
+
+    /// Record a microphone sample for Recognize and wait for it. Blocks for
+    /// the recording (plus however long the permission dialog takes), so call
+    /// it from a worker thread, never the UI thread.
+    ///
+    /// On success, the path of a WAV file in the cache dir: 16 kHz, mono,
+    /// 16-bit little-endian PCM behind a plain 44-byte RIFF header, holding
+    /// `seconds` of audio (clamped to 1..=30). The caller owns the file and
+    /// should delete it when done.
+    ///
+    /// On failure, a short code: "permission-denied", "busy" (a capture is
+    /// already running), "no-activity", "unsupported", "record-init",
+    /// "record-start", "record-read", "no-audio", "cache-unavailable",
+    /// "capture-failed", "bridge-unavailable" or "timeout".
+    pub fn request_mic_sample(seconds: u32) -> Result<PathBuf, String> {
+        let seconds = seconds.clamp(1, 30);
+        let Some(id) = call_int("startMicCapture", "(I)I", &[Arg::Int(seconds as i32)]) else {
+            return Err("bridge-unavailable".to_owned());
+        };
+        // The permission dialog is part of the wait on first use.
+        match await_result(id, (seconds as i32 + 120) * 1000) {
+            Some(text) => match text.strip_prefix("ERROR:") {
+                Some(code) => Err(code.to_owned()),
+                None => Ok(PathBuf::from(text)),
+            },
+            None => Err("timeout".to_owned()),
+        }
     }
 
     pub fn system_proxy() -> Option<String> {
@@ -365,6 +433,9 @@ mod imp {
     pub fn share_text(_text: &str) -> bool {
         false
     }
+    pub fn share_now_playing(_title: &str, _artist: &str, _url: &str) -> bool {
+        false
+    }
     pub fn toast(_message: &str) {}
     pub fn finish_activity() {}
     pub fn move_to_back() {}
@@ -374,6 +445,24 @@ mod imp {
         false
     }
     pub fn request_notification_permission() {}
+    pub fn set_app_icon(_name: &str) -> bool {
+        false
+    }
+    pub fn get_app_icon() -> String {
+        "default".to_owned()
+    }
+    pub fn set_boot_start(_on: bool) -> bool {
+        false
+    }
+    pub fn boot_start() -> bool {
+        false
+    }
+    pub fn was_boot_launched() -> bool {
+        false
+    }
+    pub fn request_mic_sample(_seconds: u32) -> Result<PathBuf, String> {
+        Err("unsupported".to_owned())
+    }
     pub fn system_proxy() -> Option<String> {
         None
     }

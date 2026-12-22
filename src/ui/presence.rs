@@ -15,6 +15,35 @@ const LINKED_W: f32 = CONTROL_W + 8.0 + 34.0;
 const CARD_W: f32 = 340.0;
 
 pub(super) fn settings(app: &mut App, ui: &mut Ui) {
+    if cfg!(target_os = "android") {
+        // Rich Presence talks to the desktop Discord client over local IPC,
+        // which Android does not offer. The honest equivalent is sharing
+        // what's playing through the system share sheet (Discord included).
+        let mut enabled = app.discord_enabled;
+        settings_section(ui, "Discord", None, None, |ui| {
+            setting_row(ui, crate::tr!("extra-android-discord-share"), Some(crate::tr!("extra-android-discord-share-desc")), |ui| {
+                toggle(ui, &mut enabled, crate::tr!("extra-android-discord-share"));
+            });
+            if enabled {
+                divider(ui);
+                setting_row(ui, crate::tr!("extra-android-discord-share-button"), None, |ui| {
+                    let has_song = app.playing_track().is_some();
+                    ui.add_enabled_ui(has_song, |ui| {
+                        if widgets::pill(ui, crate::tr!("extra-android-discord-share-button"), None, false).clicked()
+                            && let Some(t) = app.playing_track()
+                        {
+                            let url = format!("https://music.youtube.com/watch?v={}", t.id);
+                            crate::android_bridge::share_now_playing(&t.title, &t.artist_line(), &url);
+                        }
+                    });
+                });
+            }
+        });
+        if enabled != app.discord_enabled {
+            app.set_discord_enabled(enabled);
+        }
+        return;
+    }
     let mut prefs = app.discord_prefs.clone();
     let mut enabled = app.discord_enabled;
     // Off, the rest folds away; a search shows its rows either way.

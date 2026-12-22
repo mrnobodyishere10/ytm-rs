@@ -1,10 +1,11 @@
-//! What the computer is playing, as it plays: mono samples off the default output.
-//! Windows: WASAPI loopback, which cpal opens for an output device's input. macOS 14.6
-//! on: a Core Audio tap, likewise through cpal. Linux: the default output's monitor, from
-//! `parec`.
+//! What is playing, as it plays: mono samples. Windows: WASAPI loopback, which cpal opens
+//! for an output device's input. macOS 14.6 on: a Core Audio tap, likewise through cpal.
+//! Linux: the default output's monitor, from `parec`. Android can't tap another app's
+//! output, so it listens through the microphone instead, a few seconds at a time through
+//! the Java bridge.
 
 use std::sync::atomic::AtomicBool;
-#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android", test))]
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ pub fn record(stop: &AtomicBool, tx: &Tx) {
 }
 
 /// How often it looks at `stop`.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const TICK: Duration = Duration::from_millis(50);
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -149,12 +151,109 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     let _ = reader.join();
     done
 }
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+/// The microphone, through the Java bridge: one blocking sample per ask the recognizer
+/// makes (4, 8 and 12 s), so each answer can come as early as it does elsewhere. The
+/// bridge records 16 kHz mono 16-bit WAV, which is what the fingerprint wants, so nothing
+/// is resampled. A sample can't be cut short: canceling waits out the one being recorded
+/// (at most `CHUNK` seconds), and its audio is then dropped.
+#[cfg(target_os = "android")]
+fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
+    /// One bridge sample, matching the recognizer's first ask.
+    const CHUNK: u32 = 4;
+    /// The start of the first sample is our own pause fading out and the microphone
+    /// settling; not worth fingerprinting.
+    const SETTLE: usize = 8_000; // 0.5 s at 16 kHz
+    let mut first = true;
+    while !stop.load(Ordering::Relaxed) {
+        // Blocking, on this recording thread as the bridge requires. Its errors are
+        // strings ("permission-denied", "busy", "record-init", ...): logged as they
+        // are, shown as the one microphone problem.
+        let path = match crate::android_bridge::request_mic_sample(CHUNK) {
+            Ok(path) => path,
+            Err(e) => return Err(failed(format!("microphone: {e}"), Problem::Microphone)),
+        };
+        let heard = std::fs::read(&path).map_err(|e| failed(format!("microphone sample: {e}"), Problem::Microphone)).and_then(|wav| wav_mono(&wav));
+        let _ = std::fs::remove_file(&path);
+        let (rate, channels, mut audio) = heard?;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if first {
+            log::info!("recognize: capturing {rate} Hz, {channels} channels, microphone");
+            let _ = tx.send(Event::Rate(rate, channels));
+            audio.drain(..SETTLE.min(audio.len()));
+            first = false;
+        }
+        let _ = tx.send(Event::Audio(audio));
+    }
+    Ok(())
+}
+
+/// A WAV file as mono samples in -1..1, with its rate and the channels it had. PCM 16-bit
+/// is what the bridge writes; float and 8/24/32-bit PCM are read too, so a bridge change
+/// doesn't silently break this.
+#[cfg(any(target_os = "android", test))]
+fn wav_mono(wav: &[u8]) -> Result<(u32, usize, Vec<f32>), Problem> {
+    let bad = |why: &str| {
+        log::warn!("recognize: microphone sample: {why}");
+        Problem::Microphone
+    };
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err(bad("not a WAV file"));
+    }
+    let (mut format, mut channels, mut rate, mut bits) = (0u16, 0usize, 0u32, 0u16);
+    let mut data: &[u8] = &[];
+    let mut at = 12;
+    while at + 8 <= wav.len() {
+        let size = u32::from_le_bytes(wav[at + 4..at + 8].try_into().unwrap()) as usize;
+        let body = wav.get(at + 8..(at + 8 + size).min(wav.len())).ok_or_else(|| bad("a cut-off chunk"))?;
+        match &wav[at..at + 4] {
+            b"fmt " if body.len() >= 16 => {
+                format = u16::from_le_bytes(body[0..2].try_into().unwrap());
+                channels = u16::from_le_bytes(body[2..4].try_into().unwrap()) as usize;
+                rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+                bits = u16::from_le_bytes(body[14..16].try_into().unwrap());
+            }
+            b"data" => data = body,
+            _ => {}
+        }
+        at += 8 + size + (size & 1);
+    }
+    if channels == 0 || rate == 0 || data.is_empty() {
+        return Err(bad("no audio in it"));
+    }
+    let sample = |b: &[u8]| -> Option<f32> {
+        Some(match (format, bits) {
+            (1, 8) => (b[0] as f32 - 128.0) / 128.0,
+            (1, 16) => i16::from_le_bytes(b[..2].try_into().ok()?) as f32 / 32768.0,
+            (1, 24) => i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 / 2_147_483_648.0,
+            (1, 32) => i32::from_le_bytes(b[..4].try_into().ok()?) as f32 / 2_147_483_648.0,
+            (3, 32) => f32::from_le_bytes(b[..4].try_into().ok()?),
+            _ => return None,
+        })
+    };
+    let width = (bits as usize).div_ceil(8);
+    if width == 0 || sample(&vec![0u8; width]).is_none() {
+        return Err(bad("a format it can't read"));
+    }
+    // The front pair, as elsewhere; one channel is itself.
+    let frame = width * channels;
+    let audio = data
+        .chunks_exact(frame)
+        .map(|f| {
+            let l = sample(&f[..width]).unwrap_or(0.0);
+            if channels == 1 { l } else { (l + sample(&f[width..2 * width]).unwrap_or(0.0)) / 2.0 }
+        })
+        .collect();
+    Ok((rate, channels, audio))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 fn run(_stop: &AtomicBool, _tx: &Tx) -> Result<(), Problem> {
     Err(Problem::Unsupported)
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
 fn failed(e: impl std::fmt::Display, p: Problem) -> Problem {
     log::warn!("recognize: capture: {e}");
     p
@@ -202,6 +301,37 @@ mod tests {
         }
         println!("{samples} samples at {rate} Hz from {channels} channels");
         assert!(rate > 0 && samples as u32 > rate / 2, "{samples} samples at {rate} Hz");
+    }
+
+    #[test]
+    fn a_wav_sample_is_read_as_mono() {
+        let wav = |channels: u16, rate: u32, samples: &[i16]| {
+            let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let mut w = Vec::new();
+            w.extend_from_slice(b"RIFF");
+            w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+            w.extend_from_slice(b"WAVEfmt ");
+            w.extend_from_slice(&16u32.to_le_bytes());
+            w.extend_from_slice(&1u16.to_le_bytes());
+            w.extend_from_slice(&channels.to_le_bytes());
+            w.extend_from_slice(&rate.to_le_bytes());
+            w.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
+            w.extend_from_slice(&(channels * 2).to_le_bytes());
+            w.extend_from_slice(&16u16.to_le_bytes());
+            w.extend_from_slice(b"data");
+            w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            w.extend_from_slice(&data);
+            w
+        };
+        let (rate, channels, audio) = wav_mono(&wav(1, 16_000, &[0, 16_384, -32_768])).unwrap();
+        assert_eq!((rate, channels), (16_000, 1));
+        assert_eq!(audio, vec![0.0, 0.5, -1.0]);
+        let (_, channels, audio) = wav_mono(&wav(2, 44_100, &[16_384, -16_384, 32_767, 32_767])).unwrap();
+        assert_eq!(channels, 2);
+        assert_eq!(audio[0], 0.0);
+        assert!((audio[1] - 1.0).abs() < 1e-4);
+        assert!(wav_mono(b"not a wav").is_err());
+        assert!(wav_mono(&wav(1, 16_000, &[])).is_err());
     }
 
     #[cfg(any(windows, target_os = "macos"))]

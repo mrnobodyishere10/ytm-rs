@@ -2,7 +2,8 @@
 //! an MDX-Net model in a worker process (`worker.rs`), fetched on demand (`install.rs`).
 //!
 //! Nothing of it runs while it's off: the worker, ONNX Runtime and the model live in a child
-//! process that's only started for Sing and stopped when it's turned off or left at 100%.
+//! process that's only started for Sing and stopped when it's turned off or left at 100%
+//! (on Android, where a child can't be run from the app's data, a thread in the app).
 //! Each song's decoder is wrapped in a [`source::Sing`] that passes the song through
 //! untouched until vocals for where it is are in; a thread per song decodes a second copy
 //! ahead of playback and has the worker separate it (`source::feed`).

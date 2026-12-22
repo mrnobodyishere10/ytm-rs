@@ -1,7 +1,9 @@
 package rs.ytm.android;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -9,6 +11,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.ProxyInfo;
@@ -32,8 +37,10 @@ import androidx.documentfile.provider.DocumentFile;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -42,6 +49,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Cipher;
@@ -61,10 +69,18 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class AndroidBridge {
     private AndroidBridge() {}
 
+    /** SharedPreferences file for the Android-only settings kept on this side. */
+    static final String PREFS = "aeri-android";
+    /** "Open when you sign in": BootReceiver reads this, off by default. */
+    static final String KEY_BOOT_START = "boot_start";
+    /** Intent extra BootReceiver sets, so Rust knows boot started this launch. */
+    static final String EXTRA_AUTOSTART = "autostart";
+
     static final int REQ_PICK_FILE = 4101;
     static final int REQ_PICK_FILES = 4102;
     static final int REQ_CREATE_DOC = 4103;
     static final int REQ_PICK_FOLDER = 4104;
+    static final int REQ_RECORD_AUDIO = 4203;
 
     private static WeakReference<Activity> activityRef = new WeakReference<>(null);
     private static final ConcurrentLinkedQueue<String> EVENTS = new ConcurrentLinkedQueue<>();
@@ -74,6 +90,7 @@ public final class AndroidBridge {
     private static Context appContext;
     private static WifiManager.MulticastLock multicastLock;
     static volatile boolean videoPlaying = false;
+    private static volatile boolean bootLaunched = false;
 
     static void init(Activity activity) {
         activityRef = new WeakReference<>(activity);
@@ -177,6 +194,43 @@ public final class AndroidBridge {
         return true;
     }
 
+    /**
+     * Share what's playing through the system share sheet. Desktop Discord
+     * Rich Presence talks to Discord over a local IPC pipe, which Android
+     * apps cannot do to each other, so the honest equivalent is this: the
+     * listener picks Discord (or anything else) in the sheet and the song
+     * goes out as "Title — Artist" with its link under it.
+     */
+    public static boolean shareNowPlaying(String title, String artist, String url) {
+        Activity a = activity();
+        if (a == null) return false;
+        String t = title == null ? "" : title.trim();
+        String by = artist == null ? "" : artist.trim();
+        String link = url == null ? "" : url.trim();
+        StringBuilder text = new StringBuilder();
+        if (!t.isEmpty()) text.append(t);
+        if (!by.isEmpty()) {
+            if (text.length() > 0) text.append(" \u2014 ");
+            text.append(by);
+        }
+        if (!link.isEmpty()) {
+            if (text.length() > 0) text.append('\n');
+            text.append(link);
+        }
+        if (text.length() == 0) return false;
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, text.toString());
+        if (!t.isEmpty()) send.putExtra(Intent.EXTRA_SUBJECT, t);
+        a.runOnUiThread(() -> {
+            try {
+                a.startActivity(Intent.createChooser(send, null));
+            } catch (ActivityNotFoundException ignored) {
+            }
+        });
+        return true;
+    }
+
     public static void toast(String message) {
         Activity a = activity();
         if (a == null) return;
@@ -228,6 +282,114 @@ public final class AndroidBridge {
         return ok[0];
     }
 
+    // ---- open on boot ("open when you sign in") ----
+
+    /**
+     * Store the boot-start choice for BootReceiver. Committed rather than
+     * applied, so a reboot straight after toggling cannot lose it.
+     * Returns false when there is no context yet or the write fails.
+     */
+    public static boolean setBootStart(boolean on) {
+        Context ctx = context();
+        if (ctx == null) return false;
+        return prefs(ctx).edit().putBoolean(KEY_BOOT_START, on).commit();
+    }
+
+    /** The stored boot-start choice; false until the user turns it on. */
+    public static boolean bootStart() {
+        Context ctx = context();
+        return ctx != null && prefs(ctx).getBoolean(KEY_BOOT_START, false);
+    }
+
+    /** MainActivity saw the autostart extra: boot started this launch. */
+    static void noteBootLaunch() {
+        bootLaunched = true;
+        enqueue("autostart:boot");
+    }
+
+    /**
+     * Whether boot started this launch. Also reads the activity's intent
+     * directly, so the answer is right even if Rust asks before MainActivity
+     * has forwarded the extra.
+     */
+    public static boolean wasBootLaunched() {
+        if (bootLaunched) return true;
+        Activity a = activity();
+        return a != null && a.getIntent() != null
+                && a.getIntent().getBooleanExtra(EXTRA_AUTOSTART, false);
+    }
+
+    // ---- launcher icon choice (activity-aliases in the manifest) ----
+
+    /** Icon names Rust may ask for, and the alias each one enables. */
+    private static final String[] ICON_NAMES = {"default", "light", "accent"};
+    private static final String[] ICON_ALIASES = {
+            "rs.ytm.android.MainActivityDefault",
+            "rs.ytm.android.MainActivityLight",
+            "rs.ytm.android.MainActivityAccent",
+    };
+
+    /**
+     * Show the named launcher icon ("default", "light" or "accent") by
+     * enabling its activity-alias and disabling the others. The new alias is
+     * enabled first so the launcher never has no entry to show, and
+     * DONT_KILL_APP keeps the running app (and playback) alive through the
+     * switch. Returns false for an unknown name or a refused switch.
+     */
+    public static boolean setAppIcon(String name) {
+        Context ctx = context();
+        if (ctx == null || name == null) return false;
+        int chosen = -1;
+        for (int i = 0; i < ICON_NAMES.length; i++) {
+            if (ICON_NAMES[i].equals(name)) chosen = i;
+        }
+        if (chosen < 0) return false;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            pm.setComponentEnabledSetting(
+                    new ComponentName(ctx, ICON_ALIASES[chosen]),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
+            for (int i = 0; i < ICON_ALIASES.length; i++) {
+                if (i == chosen) continue;
+                pm.setComponentEnabledSetting(
+                        new ComponentName(ctx, ICON_ALIASES[i]),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP);
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        prefs(ctx).edit().putString("app_icon", name).apply();
+        return true;
+    }
+
+    /**
+     * The launcher icon now showing: "default", "light" or "accent". Read
+     * from PackageManager, so it stays true if the state was changed outside
+     * the app; an untouched alias reports DEFAULT, which means whatever the
+     * manifest says (only the default alias starts enabled).
+     */
+    public static String getAppIcon() {
+        Context ctx = context();
+        if (ctx == null) return "default";
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            for (int i = 0; i < ICON_ALIASES.length; i++) {
+                int state = pm.getComponentEnabledSetting(new ComponentName(ctx, ICON_ALIASES[i]));
+                boolean enabled = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && i == 0);
+                if (enabled) return ICON_NAMES[i];
+            }
+        } catch (RuntimeException ignored) {
+        }
+        String stored = prefs(ctx).getString("app_icon", "default");
+        for (String name : ICON_NAMES) {
+            if (name.equals(stored)) return name;
+        }
+        return "default";
+    }
+
     public static void requestNotificationPermission() {
         Activity a = activity();
         if (a == null || Build.VERSION.SDK_INT < 33) return;
@@ -259,6 +421,230 @@ public final class AndroidBridge {
         String port = System.getProperty("http.proxyPort");
         if (host != null && !host.isEmpty()) return host + ":" + (port == null ? "8080" : port);
         return "";
+    }
+
+    // ---- microphone sample for Recognize ----
+
+    private static final AtomicBoolean MIC_BUSY = new AtomicBoolean(false);
+    private static final Object MIC_LOCK = new Object();
+    private static int pendingMicId = -1;
+    private static int pendingMicSeconds = 0;
+
+    /**
+     * Record {@code seconds} (clamped to 1..30) from the microphone for
+     * Recognize; returns a request id for {@link #awaitResult(int, int)}.
+     * The result is the path of a WAV file in cacheDir/recognize: 16 kHz,
+     * mono, 16-bit little-endian PCM behind a plain 44-byte RIFF header —
+     * the rate the fingerprint already works at, so no resampling. The
+     * caller owns the file and should delete it when done; leftovers older
+     * than an hour are pruned on the next capture.
+     *
+     * The RECORD_AUDIO permission is asked for here, on first use. A refusal
+     * (or any other failure) completes the request with an "ERROR:..." string
+     * instead of a path: permission-denied, busy (a capture is already
+     * running), no-activity, unsupported, record-init, record-start,
+     * record-read, no-audio, cache-unavailable or capture-failed.
+     */
+    public static int startMicCapture(int seconds) {
+        int id = newRequest();
+        int secs = Math.max(1, Math.min(30, seconds));
+        Activity a = activity();
+        if (a == null || context() == null) {
+            complete(id, "ERROR:no-activity");
+            return id;
+        }
+        if (!MIC_BUSY.compareAndSet(false, true)) {
+            complete(id, "ERROR:busy");
+            return id;
+        }
+        if (a.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            startMicThread(id, secs);
+        } else {
+            synchronized (MIC_LOCK) {
+                pendingMicId = id;
+                pendingMicSeconds = secs;
+            }
+            a.runOnUiThread(() -> {
+                try {
+                    a.requestPermissions(
+                            new String[]{android.Manifest.permission.RECORD_AUDIO},
+                            REQ_RECORD_AUDIO);
+                } catch (RuntimeException e) {
+                    synchronized (MIC_LOCK) {
+                        pendingMicId = -1;
+                        pendingMicSeconds = 0;
+                    }
+                    MIC_BUSY.set(false);
+                    complete(id, "ERROR:permission-denied");
+                }
+            });
+        }
+        return id;
+    }
+
+    /** MainActivity forwards the permission answer here. */
+    static void onRequestPermissionsResult(int requestCode, int[] grantResults) {
+        if (requestCode != REQ_RECORD_AUDIO) return;
+        int id;
+        int secs;
+        synchronized (MIC_LOCK) {
+            id = pendingMicId;
+            secs = pendingMicSeconds;
+            pendingMicId = -1;
+            pendingMicSeconds = 0;
+        }
+        if (id < 0) return;
+        if (grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startMicThread(id, secs);
+        } else {
+            MIC_BUSY.set(false);
+            complete(id, "ERROR:permission-denied");
+        }
+    }
+
+    private static void startMicThread(int id, int seconds) {
+        new Thread(() -> captureMic(id, seconds), "aeri-mic").start();
+    }
+
+    // Permission is checked in startMicCapture and again below, right before
+    // the recorder is built; lint cannot see across the thread hop.
+    @SuppressLint("MissingPermission")
+    private static void captureMic(int id, int seconds) {
+        File out = null;
+        boolean ok = false;
+        AudioRecord recorder = null;
+        boolean recording = false;
+        try {
+            Context ctx = context();
+            Activity a = activity();
+            if (ctx == null) {
+                complete(id, "ERROR:no-activity");
+                return;
+            }
+            if (a == null || a.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                complete(id, "ERROR:permission-denied");
+                return;
+            }
+            int rate = 16000;
+            int minBuffer = AudioRecord.getMinBufferSize(rate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                complete(id, "ERROR:unsupported");
+                return;
+            }
+            recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minBuffer, rate));
+            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                complete(id, "ERROR:record-init");
+                return;
+            }
+            File dir = new File(ctx.getCacheDir(), "recognize");
+            if (!dir.exists() && !dir.mkdirs()) {
+                complete(id, "ERROR:cache-unavailable");
+                return;
+            }
+            pruneOldSamples(dir);
+            out = new File(dir, "mic-" + System.nanoTime() + ".wav");
+            long totalSamples = (long) rate * seconds;
+            long written = 0;
+            String error = null;
+            short[] chunk = new short[1600];
+            byte[] bytes = new byte[chunk.length * 2];
+            try (RandomAccessFile file = new RandomAccessFile(out, "rw")) {
+                file.setLength(0);
+                file.write(new byte[44]);
+                recorder.startRecording();
+                recording = true;
+                if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                    error = "ERROR:record-start";
+                } else {
+                    long deadline = System.currentTimeMillis() + (seconds + 5) * 1000L;
+                    while (written < totalSamples
+                            && System.currentTimeMillis() < deadline) {
+                        int want = (int) Math.min(chunk.length, totalSamples - written);
+                        int read = recorder.read(chunk, 0, want);
+                        if (read < 0) {
+                            error = "ERROR:record-read";
+                            break;
+                        }
+                        if (read == 0) continue;
+                        for (int i = 0; i < read; i++) {
+                            bytes[i * 2] = (byte) (chunk[i] & 0xff);
+                            bytes[i * 2 + 1] = (byte) ((chunk[i] >> 8) & 0xff);
+                        }
+                        file.write(bytes, 0, read * 2);
+                        written += read;
+                    }
+                }
+                if (error == null && written == 0) error = "ERROR:no-audio";
+                if (error == null) writeWavHeader(file, written, rate);
+            }
+            if (error != null) {
+                complete(id, error);
+                return;
+            }
+            ok = true;
+            complete(id, out.getAbsolutePath());
+        } catch (Exception e) {
+            complete(id, "ERROR:capture-failed");
+        } finally {
+            if (recorder != null) {
+                if (recording) {
+                    try {
+                        recorder.stop();
+                    } catch (IllegalStateException ignored) {
+                    }
+                }
+                recorder.release();
+            }
+            if (!ok && out != null) out.delete();
+            MIC_BUSY.set(false);
+        }
+    }
+
+    private static void pruneOldSamples(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - 60 * 60 * 1000L;
+        for (File f : files) {
+            if (f.getName().startsWith("mic-") && f.lastModified() < cutoff) f.delete();
+        }
+    }
+
+    /** The plain 44-byte RIFF header for mono 16-bit PCM. */
+    private static void writeWavHeader(RandomAccessFile file, long samples, int rate)
+            throws IOException {
+        long dataBytes = samples * 2;
+        file.seek(0);
+        file.writeBytes("RIFF");
+        writeLeInt(file, 36 + dataBytes);
+        file.writeBytes("WAVE");
+        file.writeBytes("fmt ");
+        writeLeInt(file, 16);
+        writeLeShort(file, 1); // PCM
+        writeLeShort(file, 1); // mono
+        writeLeInt(file, rate);
+        writeLeInt(file, rate * 2L); // byte rate
+        writeLeShort(file, 2); // block align
+        writeLeShort(file, 16); // bits per sample
+        file.writeBytes("data");
+        writeLeInt(file, dataBytes);
+    }
+
+    private static void writeLeInt(RandomAccessFile file, long value) throws IOException {
+        file.write((int) (value & 0xff));
+        file.write((int) ((value >> 8) & 0xff));
+        file.write((int) ((value >> 16) & 0xff));
+        file.write((int) ((value >> 24) & 0xff));
+    }
+
+    private static void writeLeShort(RandomAccessFile file, int value) throws IOException {
+        file.write(value & 0xff);
+        file.write((value >> 8) & 0xff);
     }
 
     // ---- playback service ----
@@ -583,8 +969,8 @@ public final class AndroidBridge {
         }, "aeri-saf").start();
     }
 
-    private static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences("aeri-android", Context.MODE_PRIVATE);
+    static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     private static String displayName(ContentResolver resolver, Uri uri) {

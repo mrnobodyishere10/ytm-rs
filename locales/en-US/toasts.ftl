@@ -47,6 +47,7 @@ recognize-failed = Couldn't recognize it
 recognize-unsupported = This computer can't record what it plays
 recognize-headset-output = It can't listen to a headset. Switch the sound output to your speakers and try again.
 recognize-no-device = There's no sound output to listen to
+recognize-microphone = The microphone couldn't be opened. Allow microphone access and try again.
 recognize-nothing-playing = Nothing is playing
 recognize-device-changed = The sound output changed. Try again.
 recognize-offline = Couldn't reach Shazam. Check your connection.

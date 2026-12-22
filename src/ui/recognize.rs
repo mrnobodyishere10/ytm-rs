@@ -57,10 +57,6 @@ struct Paused {
 /// Starts listening. Our own playback pauses meanwhile, so it hears the other app; not
 /// in a jam, where that would pause everyone.
 pub(super) fn start(app: &mut App) {
-    if cfg!(target_os = "android") {
-        app.toast(crate::tr!("recognize-android-unavailable"));
-        return;
-    }
     if app.recognize.busy() {
         return;
     }
@@ -82,10 +78,6 @@ pub(super) fn start(app: &mut App) {
 /// The shortcut, the tray's item and the search box's button: starts, or stops what's
 /// under way.
 pub(super) fn toggle(app: &mut App) {
-    if cfg!(target_os = "android") {
-        app.toast(crate::tr!("recognize-android-unavailable"));
-        return;
-    }
     if app.recognize.busy() {
         app.recognize.close();
     } else {
@@ -181,7 +173,9 @@ fn in_app(app: &App, ctx: &egui::Context) -> bool {
 
 /// The card's own window. From `App::ui`, before the hidden window's early return.
 pub(super) fn popout(app: &mut App, ctx: &egui::Context) {
-    if in_app(app, ctx) {
+    // Android has the one window: the card shows in it (inline), or not at all while
+    // another app is in front.
+    if cfg!(target_os = "android") || in_app(app, ctx) {
         return;
     }
     let Some(v) = view(app) else { return };
@@ -460,6 +454,7 @@ fn problem(p: &Problem) -> String {
         Problem::Unsupported => tr!("recognize-unsupported").into(),
         Problem::HeadsetOutput => tr!("recognize-headset-output").into(),
         Problem::NoDevice => tr!("recognize-no-device").into(),
+        Problem::Microphone => tr!("recognize-microphone").into(),
         Problem::NothingPlaying => tr!("recognize-nothing-playing").into(),
         Problem::DeviceChanged => tr!("recognize-device-changed").into(),
         Problem::Offline => tr!("recognize-offline").into(),

@@ -26,6 +26,11 @@ public class MainActivity extends GameActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Before super: GameActivity starts the Rust thread, and Rust asks
+        // early whether boot started this launch, so the bridge and the
+        // intent extras must already be in place. Neither touches views.
+        AndroidBridge.init(this);
+        handleIntent(getIntent());
         super.onCreate(savedInstanceState);
         applySafeAreaInsets();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -33,8 +38,6 @@ public class MainActivity extends GameActivity {
                 AndroidBridge.enqueue("back");
             }
         });
-        AndroidBridge.init(this);
-        handleIntent(getIntent());
     }
 
     /**
@@ -89,6 +92,9 @@ public class MainActivity extends GameActivity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra(AndroidBridge.EXTRA_AUTOSTART, false)) {
+            AndroidBridge.noteBootLaunch();
+        }
         String action = intent.getAction();
         Uri data = intent.getData();
         if (Intent.ACTION_VIEW.equals(action) && data != null) {
@@ -106,6 +112,13 @@ public class MainActivity extends GameActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         AndroidBridge.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        AndroidBridge.onRequestPermissionsResult(requestCode, grantResults);
     }
 
     @Override
