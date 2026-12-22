@@ -244,7 +244,7 @@ impl Conn for ThreadConn {
 /// for a watchdog to kill a hung one (its pipes then end with an error). On Android
 /// there is no process to kill, so `killer` is left alone.
 #[cfg(target_os = "android")]
-pub fn spawn_child(ep: Ep, m: &super::Model, _killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
+pub fn spawn_child(ep: Ep, m: &'static super::Model, _killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
     let dir = super::dir();
     let runtime = super::install::runtime_dir(&dir);
     let model = super::install::model_path(&dir, m);
@@ -283,7 +283,7 @@ pub fn spawn_child(ep: Ep, m: &super::Model, _killer: &Mutex<Option<Arc<Mutex<Ch
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn spawn_child(ep: Ep, m: &super::Model, killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
+pub fn spawn_child(ep: Ep, m: &'static super::Model, killer: &Mutex<Option<Arc<Mutex<Child>>>>) -> anyhow::Result<Box<dyn Conn>> {
     let dir = super::dir();
     let runtime = super::install::runtime_dir(&dir);
     let model = super::install::model_path(&dir, m);
