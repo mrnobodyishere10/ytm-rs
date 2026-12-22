@@ -634,7 +634,9 @@ pub fn icon_button(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool
 
 /// `icon_button` that grows and turns on hover: `[scale, degrees]`.
 pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool, hover: Option<[f32; 2]>) -> Response {
-    let d = size + 16.0;
+    // A finger needs a bigger target than a mouse pointer (48dp on Android);
+    // the painted halo keeps its desktop size inside it.
+    let d = if cfg!(target_os = "android") { (size + 16.0).max(48.0) } else { size + 16.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -696,8 +698,9 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     // Laid out once; the colour is given when it's painted.
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
     let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
-    let width = if labelled { pill_width(ui, label, glyph) } else { 38.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    let height = if cfg!(target_os = "android") { 48.0 } else { 38.0 };
+    let width = if labelled { pill_width(ui, label, glyph) } else { height };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let gesture = unlike.map(|target| super::ratings::like_gesture(ui, &resp, target, true, None));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -712,17 +715,17 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     };
     let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 10.0 } else { 0.0 });
     if let Some([y, blur, a]) = c.shadow {
-        soft_shadow(ui, r.translate(vec2(0.0, y)), 19.0, blur, a);
+        soft_shadow(ui, r.translate(vec2(0.0, y)), r.height() / 2.0, blur, a);
     }
-    ui.painter().rect_filled(r, 19.0, fill);
+    ui.painter().rect_filled(r, r.height() / 2.0, fill);
     if c.press_fill > 0.0 && !primary && resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(r, 19.0, theme::glass(c.press_fill));
+        ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(c.press_fill));
     }
     let edge = c.ghost_outline + c.hover_border * h;
     if edge > 0.0 && !primary {
-        ui.painter().rect_stroke(r, 19.0, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
     }
-    focus_ring(ui, &resp, r, 19.0);
+    focus_ring(ui, &resp, r, r.height() / 2.0);
     let mut x = r.left() + 18.0;
     if let Some(gesture) = &gesture {
         let center = if labelled { pos2(x + 8.0, r.center().y) } else { r.center() };
@@ -744,11 +747,12 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
 
 /// A round button the height of a [`pill`], for a menu of what doesn't need a button of its own.
 pub fn more_pill(ui: &mut Ui, name: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    let d = if cfg!(target_os = "android") { 48.0 } else { 38.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.15);
-    ui.painter().circle_filled(rect.center(), 19.0, theme::glass(0.10 + 0.08 * h));
+    ui.painter().circle_filled(rect.center(), rect.height() / 2.0, theme::glass(0.10 + 0.08 * h));
     icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, 18.0, theme::text());
     resp
 }
@@ -1695,7 +1699,7 @@ fn menu_row_at(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlik
         let widest = d.get_temp_mut_or_default::<(u64, f32)>(id);
         *widest = (pass, if widest.0 == pass { widest.1.max(need) } else { need });
     });
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(need), m.row_px.max(26.0)), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(need), m.row_px.max(if cfg!(target_os = "android") { 48.0 } else { 26.0 })), Sense::click());
     let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let lit = response.hovered() || (opens && submenu_open(ui, &response));
     if lit {
@@ -2602,7 +2606,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     // Hidden at rest in some themes, not gone: it's there on hover, and right click opens the same menu.
     let more_id = base.id.with("more");
     let open_id = more_id.with("open");
-    if !rl.hover_menu || hovered || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
+    if cfg!(target_os = "android") || !rl.hover_menu || hovered || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
         let more = more_button(ui, more_rect, more_id, crate::tr!("ui-song-options"));
         menu_popup(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| song_menu(ui, t, None, o.liked, o.remove.as_ref(), o.queue_remove, acts));
         if rl.hover_menu {

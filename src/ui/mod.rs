@@ -56,6 +56,7 @@ pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
 mod recognize;
 mod hook_preview;
+mod song_sound;
 mod undo;
 mod vector;
 mod wheel;
@@ -524,6 +525,9 @@ pub struct Channels {
 type ProxyTest = Option<Option<(bool, String)>>;
 /// A check of a source's address: `Some(None)` while it runs, then what it found.
 type SourceCheck = Option<Option<Result<crate::sources::UserSource, crate::sources::AddError>>>;
+/// A test of one of the saved sources: its address, which tells it from the others and is
+/// never shown, and what came of it (`None` while it runs).
+type SourceTest = Option<(String, Option<Result<(), crate::sources::AddError>>)>;
 type PickedCover = (String, anyhow::Result<Vec<u8>>);
 
 pub struct App {
@@ -793,6 +797,9 @@ pub struct App {
     keep_screen_on: bool,
     high_quality: bool,
     backup_stream: bool,
+    /// Settings › Account: the account counts as having YouTube Music Premium, for when
+    /// the check misses it (#1220).
+    music_premium: bool,
     /// Settings › Storage › Keep played songs on disk, and the size it's kept to (GB).
     audio_cache: bool,
     audio_cache_gb: u32,
@@ -986,6 +993,9 @@ pub struct App {
     /// for every song. Its room is saved, as a taste.
     reverb: u8,
     reverb_room: crate::audio::reverb::RoomSize,
+    /// Songs with a sound of their own. While one plays, the equalizer and the speed's
+    /// fields above are that song's, and the usual ones wait in here.
+    song_sound: song_sound::SongSound,
     /// Sing's vocal level, in percent: how much of the singer is kept while Sing is on.
     sing_level: u8,
     /// The next song starts because this one is ending: crossfade into it.
@@ -998,6 +1008,9 @@ pub struct App {
     /// YouTube's "Most replayed" graphs this run, by video id: `None` while one is on its
     /// way, or when the video has none.
     heatmaps: HashMap<String, Option<crate::heatmap::Heatmap>>,
+    /// The same videos' public like counts, from the same answers: `None` while on their
+    /// way, or when they're hidden.
+    likes: HashMap<String, Option<u64>>,
     /// A-B repeat's stretch, and when it last went back to its start.
     ab_loop: Option<ab_loop::AbLoop>,
     loop_sought: Option<std::time::Instant>,
@@ -1138,10 +1151,12 @@ pub struct App {
     proxy_error: Option<String>,
     proxy_test: Arc<std::sync::Mutex<ProxyTest>>,
     /// Settings › Playback › Sources: the address being typed, the check of it, and what
-    /// there is to say of the last change (an error when `false`).
+    /// there is to say of the last change (an error when `false`); and the test of one
+    /// that's saved.
     source_url: String,
     source_check: Arc<std::sync::Mutex<SourceCheck>>,
     source_note: Option<(bool, String)>,
+    source_test: Arc<std::sync::Mutex<SourceTest>>,
     /// Close and start again (the proxy changed).
     restart_app: bool,
     /// The media controls' cover as a local file (video id, `file://` path), fetched
@@ -1324,7 +1339,9 @@ impl App {
         // Dev hook: YTM_FONT=<font name> tries a font without saving it.
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
         theme::set_lyric_font_choice(&get("lyric_font").unwrap_or_default());
-        let discord_enabled = get("discord_enabled").is_none_or(|v| v == "1");
+        // Discord Rich Presence talks to the desktop client: never on Android.
+        let discord_enabled = !cfg!(target_os = "android")
+            && (get("discord_enabled").is_some_and(|v| v == "1") || get("discord_enabled").is_none());
         let remote_enabled = get("remote_enabled").is_some_and(|v| v == "1");
         let sing_on = get("sing_on").is_some_and(|v| v == "1");
         let sing_model = get("sing_model");
@@ -1356,6 +1373,8 @@ impl App {
         backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
         let backup_stream = get("backup_stream").is_some_and(|v| v == "1");
         backend.set_backup_stream(backup_stream);
+        let music_premium = get("music_premium").is_some_and(|v| v == "1");
+        backend.set_music_premium(music_premium);
         // On unless turned off: it stays on this computer. Test instances keep nothing.
         let listening_on = get("listening_history").is_none_or(|v| v == "1");
         let listening = crate::history::History::start(backend.data_dir(), audio.status.clone(), listening_on && crate::backend::reports_plays());
@@ -1392,6 +1411,7 @@ impl App {
         let hotkeys = hotkeys::State::new(backend.data_dir());
         let (pinned_a, pinned_b) = distinct_pins(pinned(get("pinned_a"), get("pinned_a_name")), pinned(get("pinned_b"), get("pinned_b_name")));
         let mut app = Self {
+            song_sound: song_sound::SongSound::load(backend.data_dir()),
             backend,
             audio,
             ch,
@@ -1421,7 +1441,7 @@ impl App {
             pick_up_queue: get("pick_up_queue").is_none_or(|v| v == "1"),
             resume_on_open: get("resume_on_open").is_some_and(|v| v == "1"),
             resume_on_open_pending: false,
-            auto_mini_on_focus_loss: get("auto_mini_on_focus_loss").is_some_and(|v| v == "1"),
+            auto_mini_on_focus_loss: !cfg!(target_os = "android") && get("auto_mini_on_focus_loss").is_some_and(|v| v == "1"),
             focus_mini_active: false,
             focus_mini_interacted: false,
             focus_mini_restore_at: None,
@@ -1538,6 +1558,7 @@ impl App {
             keep_screen_on: get("keep_screen_on").is_some_and(|v| v == "1"),
             high_quality: get("high_quality").is_none_or(|v| v == "1"),
             backup_stream,
+            music_premium,
             audio_cache,
             audio_cache_gb,
             listening_on,
@@ -1589,7 +1610,7 @@ impl App {
                 &crate::update::build_version(),
                 crate::update::flatpak(),
             ),
-            close_to_tray: get("close_to_tray").is_some_and(|v| v == "1"),
+            close_to_tray: !cfg!(target_os = "android") && get("close_to_tray").is_some_and(|v| v == "1"),
             autostart: crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()),
             autostart_error: None,
             start_hidden: Some(crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()))
@@ -1608,7 +1629,7 @@ impl App {
             notifier: None,
             notified: None,
             tray_failed: false,
-            tray_wait: get("close_to_tray").is_some_and(|v| v == "1"),
+            tray_wait: !cfg!(target_os = "android") && get("close_to_tray").is_some_and(|v| v == "1"),
             tray_error: None,
             in_tray: false,
             tray_left_focus: false,
@@ -1620,7 +1641,8 @@ impl App {
             hidden_since: None,
             trim: Trim::No,
             good_window: get("window"),
-            sidebar_collapsed: get("sidebar_collapsed").is_some_and(|v| v == "1"),
+            // Phones start on the icon rail; the toggle still expands it.
+            sidebar_collapsed: cfg!(target_os = "android") || get("sidebar_collapsed").is_some_and(|v| v == "1"),
             update_checked: None,
             update_announced: false,
             update_seen: get("update_seen"),
@@ -1644,6 +1666,7 @@ impl App {
             source_url: String::new(),
             source_check: Default::default(),
             source_note: None,
+            source_test: Default::default(),
             restart_app: false,
             media_cover: Default::default(),
             radio_pending: None,
@@ -1715,6 +1738,7 @@ impl App {
             sing_level: get("sing_level").and_then(|v| v.parse::<u8>().ok()).unwrap_or(sing::DEFAULT_LEVEL).min(100),
             segments: None,
             heatmaps: HashMap::new(),
+            likes: HashMap::new(),
             segment_skipped: None,
             ab_loop: None,
             loop_sought: None,
@@ -2567,7 +2591,11 @@ impl eframe::App for App {
         }
         self.skip_segments(ctx);
         self.keep_looping(ctx);
-        hotkeys::poll(self, ctx, frame);
+        // Global hotkeys are a desktop concept; Android media buttons arrive
+        // through the MediaSession instead.
+        if !cfg!(target_os = "android") {
+            hotkeys::poll(self, ctx, frame);
+        }
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;
         if let Some(m) = &mut self.media {
@@ -2593,6 +2621,7 @@ impl eframe::App for App {
         if let Some(a) = &mut self.awake {
             a.set(crate::awake::Keep::of(playing, video, self.keep_screen_on));
         }
+        crate::android_bridge::set_video_playing(video && self.playing());
         self.request_lyric_extras();
         // Upload: files from the picker, or dropped onto the window.
         let mut files = self.picked_uploads.lock().unwrap().take().unwrap_or_default();
@@ -2710,6 +2739,7 @@ impl eframe::App for App {
         }
         self.sync_remote(ctx);
         self.sync_speaker_search(ctx);
+        self.sync_song_sound();
         self.sync_tempo();
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
@@ -3362,6 +3392,7 @@ impl App {
         storage.set_string("keep_screen_on", b(self.keep_screen_on));
         storage.set_string("high_quality", b(self.high_quality));
         storage.set_string("backup_stream", b(self.backup_stream));
+        storage.set_string("music_premium", b(self.music_premium));
         storage.set_string("audio_cache", b(self.audio_cache));
         storage.set_string("listening_history", b(self.listening_on));
         storage.set_string("audio_cache_gb", self.audio_cache_gb.to_string());
@@ -3493,15 +3524,17 @@ impl App {
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
         storage.set_string("crossfade_style", self.crossfade_style.key().to_owned());
         storage.set_string("crossfade_skips", b(self.crossfade_skips));
-        storage.set_string("eq", b(self.eq_on));
-        storage.set_string("eq_gains", self.eq_gains.map(|g| g.to_string()).join(","));
+        // Not a remembered song's, when one is playing.
+        let usual = self.usual_sound();
+        storage.set_string("eq", b(usual.eq.on));
+        storage.set_string("eq_gains", usual.eq.gains.map(|g| g.to_string()).join(","));
         storage.set_string("eq_no_clip", b(self.eq_no_clip));
         storage.set_string("crossfeed", self.stereo.crossfeed.key().to_owned());
         storage.set_string("mono", b(self.stereo.mono));
         storage.set_string("balance", self.stereo.balance.to_string());
         storage.set_string("tempo", b(self.tempo_on));
-        storage.set_string("keep_pitch", b(self.keep_pitch));
-        storage.set_string("reverb_room", self.reverb_room.key().to_owned());
+        storage.set_string("keep_pitch", b(usual.tempo.keep_pitch));
+        storage.set_string("reverb_room", usual.tempo.room.key().to_owned());
         storage.set_string("sing_level", self.sing_level.to_string());
         storage.set_string("sing_on", b(crate::sing::on()));
         storage.set_string("sing_model", crate::sing::current_model().id.to_owned());
@@ -3522,6 +3555,7 @@ impl App {
             storage.set_string(SESSION_KEY, s);
         }
         if !test_run {
+            self.song_sound.save();
             self.note_where_left();
             storage.set_string("resume_points", serde_json::to_string(&self.resume).unwrap_or_default());
             storage.set_string("playlist_left_at", serde_json::to_string(&self.left_lists).unwrap_or_default());
@@ -3688,6 +3722,8 @@ struct StagedNext {
     want_song: bool,
     track: Track,
     song: Option<Track>,
+    /// Its own, kept up to date until it plays (`sync_staged`).
+    speed: Arc<crate::audio::tempo::Speed>,
 }
 
 /// A restored window size can exceed the monitor (e.g. saved after maximizing),

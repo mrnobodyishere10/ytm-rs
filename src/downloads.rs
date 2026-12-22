@@ -151,6 +151,13 @@ fn music_folder_or(other: Option<std::ffi::OsString>) -> PathBuf {
     if let Some(dir) = other.filter(|d| !d.is_empty()) {
         return dir.into();
     }
+    // Android: the app's external Music folder — a real path other apps and
+    // file managers can see, no permission needed. (HOME is the internal data
+    // folder there, which would trap downloads inside the app.)
+    #[cfg(target_os = "android")]
+    if let Some(dir) = crate::android_bridge::external_music_dir() {
+        return dir;
+    }
     directories::UserDirs::new()
         .and_then(|u| u.audio_dir().map(Path::to_path_buf).or_else(|| Some(u.home_dir().join("Music"))))
         .unwrap_or_else(|| PathBuf::from("."))
@@ -596,7 +603,7 @@ fn retime_settled(video_id: &str, wait: impl FnOnce()) -> bool {
 pub fn pick_folder(ctx: &egui::Context) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        if let Some(dir) = crate::ui::picking(|| rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder()) {
+        if let Some(dir) = crate::ui::picking(|| crate::rfd::FileDialog::new().set_title(crate::tr!("settings-download-folder")).set_directory(folder()).pick_folder()) {
             set_folder(dir);
             ctx.request_repaint();
         }
@@ -620,7 +627,12 @@ pub fn open_dir(dir: &Path) {
     }
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(dir).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = dir;
+        crate::android_bridge::open_downloads_folder();
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let _ = crate::open::url(dir);
 }
 
@@ -634,9 +646,14 @@ pub fn show_file(path: &Path) {
     // macOS: Finder reveals it.
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        crate::android_bridge::open_downloads_folder();
+    }
     // Linux: the file manager's ShowItems selects it (Nautilus, Dolphin, Nemo, …);
     // without one, just open the folder.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         // dbus-send splits an array at commas: one in the name is escaped.
         let uri = url::Url::from_file_path(path).map(|u| u.to_string().replace(',', "%2C")).unwrap_or_default();
@@ -1615,7 +1632,36 @@ fn save_as(t: &Track, ext: &str, duration_ms: u64, loudness_db: Option<f32>, sta
     }
     drop(_writing);
     write_index();
+    publish_android(&path);
     Ok(path)
+}
+
+/// Android: also publish the finished download to MediaStore `Music/Aeri` (and
+/// mirror it into the folder the user picked, if any), so it is visible to
+/// other apps and survives uninstall. The file here stays the one played.
+fn publish_android(path: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        let path = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("publish-download".into())
+            .spawn(move || {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mime = match path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+                    Some("mp3") => "audio/mpeg",
+                    Some("opus") => "audio/opus",
+                    Some("ogg") => "audio/ogg",
+                    Some("flac") => "audio/flac",
+                    _ => "audio/mp4",
+                };
+                if !crate::android_bridge::publish_download(&path, &name, mime) {
+                    log::warn!("downloads: could not publish {} to MediaStore", path.display());
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = path;
 }
 
 /// Take a downloaded song off disk: its file, its lyrics, and its place in the index.

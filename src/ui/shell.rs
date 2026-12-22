@@ -1413,7 +1413,9 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             app.suggest_due = Some(ui.input(|i| i.time));
         }
         // Recognize song, at the box's end: in the accent while it listens, and a click stops it.
+        // Not on Android: there's no system-audio/microphone capture path there yet.
         let busy = app.recognize.busy();
+        if !cfg!(target_os = "android") {
         let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(30.0));
         let name = if busy { crate::tr!("recognize-cancel") } else { crate::tr!("recognize-overline") };
         let resp = named(ui.interact(b, ui.scope_id().with("search-recognize"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1426,8 +1428,10 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         if resp.clicked() {
             super::recognize::toggle(app);
         }
+        }
         if clearable {
-            let x = Rect::from_center_size(pos2(rect.right() - 57.0, rect.center().y), Vec2::splat(30.0));
+            let clear_x = if cfg!(target_os = "android") { 25.0 } else { 57.0 };
+            let x = Rect::from_center_size(pos2(rect.right() - clear_x, rect.center().y), Vec2::splat(30.0));
             let resp = named(ui.interact(x, ui.scope_id().with("search-clear"), Sense::click()), crate::tr!("nav-clear-search")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
             if h > 0.0 {
@@ -1867,7 +1871,7 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
 }
 
 /// What's off normal, as the tooltip lists it: "1.25×", "+2 semitones", "Reverb 40%".
-fn tempo_parts(speed: f32, transpose: i32, reverb: u8) -> impl Iterator<Item = String> {
+pub(super) fn tempo_parts(speed: f32, transpose: i32, reverb: u8) -> impl Iterator<Item = String> {
     use super::pages as p;
     [
         ((speed - 1.0).abs() > 0.001).then(|| p::times(speed)),
@@ -1877,10 +1881,12 @@ fn tempo_parts(speed: f32, transpose: i32, reverb: u8) -> impl Iterator<Item = S
 }
 
 /// The player bar's speed button: an icon, lit (with the dot under it) when the speed,
-/// pitch or reverb isn't normal, and its tooltip says what's set. Opens sliders for them.
+/// pitch or reverb isn't normal, and its tooltip says what's set. The dot is a short bar
+/// while the song plays with a sound of its own. Opens sliders for them.
 fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
     let jam = app.jam.active();
     let changed = !jam && app.tempo_changed();
+    let own = app.song_sound.is_own();
     let name = crate::tr!("settings-playback-speed");
     let resp = named(ui.interact(r, ui.scope_id().with("tempo"), Sense::click()), name)
         .on_hover_ui(|ui| {
@@ -1890,6 +1896,9 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             } else {
                 ui.label(name);
             }
+            if own {
+                ui.label(egui::RichText::new(crate::tr!("player-sound-saved")).color(theme::text_dim()));
+            }
         })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
@@ -1897,10 +1906,12 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
         ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
     }
     widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
-    let color = theme::with_alpha(if changed { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
+    let color = theme::with_alpha(if changed || own { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
     super::vector::lucide(ui, super::vector::SLIDERS_HORIZONTAL, r.center(), size, color);
-    if changed {
-        ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
+    let wide = theme::anim_bool(ui.ctx(), resp.id.with("own"), own, 0.2);
+    if changed || own {
+        let dot = Rect::from_center_size(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), vec2(4.0 + 8.0 * wide, 4.0));
+        ui.painter().rect_filled(dot, 2.0, accent);
     }
     // A small card over the button: the speed, the transpose and the reverb, each a slider.
     let popup = widgets::menu_popup(&resp).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
@@ -1940,8 +1951,14 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
                 }
             });
             ui.add_space(4.0);
-            // Always there, so the card keeps its size while the sliders move.
             widgets::menu_divider(ui);
+            ui.add_enabled_ui(app.current().is_some(), |ui| {
+                let mut on = own;
+                if p::switch_row(ui, icon::MUSIC, &mut on, crate::tr!("player-remember-song"), None).changed() {
+                    app.set_song_remembered(on);
+                }
+            });
+            // Always there, so the card keeps its size while the sliders move.
             let normal = !app.tempo_changed();
             ui.add_enabled_ui(!normal, |ui| {
                 if normal {
@@ -2636,7 +2653,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let lresp = named(lresp, like_name).on_hover_cursor(egui::CursorIcon::PointingHand);
             let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);
             // Named on hover like the bar's other buttons, but not over "hold to remove".
-            let lresp = if gesture.hint { lresp } else { lresp.on_hover_text(like_name) };
+            // With how many like it, when that's the count for the version the heart rates.
+            let likes = app.playing_likes().filter(|_| app.playing_id() == Some(t.id.as_str()));
+            let lresp = if gesture.hint {
+                lresp
+            } else if let Some(n) = likes {
+                lresp.on_hover_text(crate::tr!("player-likes", shown = crate::i18n::count(n)))
+            } else {
+                lresp.on_hover_text(like_name)
+            };
             let lh = theme::anim_bool(ui.ctx(), lresp.id.with("h"), lresp.hovered(), 0.15);
             let pop = theme::anim_bool(ui.ctx(), ("liked", &t.id), liked, 0.3);
             ui.painter().circle_filled(lpos, 18.0, theme::glass(0.1 * lh));
@@ -2800,7 +2825,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if right_btn(ui, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    if fold < 2 && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
+    if fold < 2 && !cfg!(target_os = "android")
+        && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
         app.actions.push(Action::Mini(true));
     }
     if fold < 6 && right_btn(ui, icon::LIST_MUSIC, &crate::tr!("player-with-shortcut", action = crate::tr!("ui-queue"), key = "Q"), app.queue_shown()).clicked() {
