@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const SERVICE: &str = "ytm-rs";
 
 /// The credential names for `name`, scoped to the data folder when it isn't the

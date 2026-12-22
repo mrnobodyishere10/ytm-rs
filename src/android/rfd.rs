@@ -135,6 +135,7 @@ fn mime_for(name: &str, extensions: &[String]) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(dead_code)] // rfd API parity; not every variant is used yet
 pub enum MessageLevel {
     #[default]
     Info,
@@ -143,6 +144,7 @@ pub enum MessageLevel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(dead_code)] // rfd API parity; not every variant is used yet
 pub enum MessageButtons {
     #[default]
     Ok,
@@ -152,6 +154,7 @@ pub enum MessageButtons {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // rfd API parity; not every variant is used yet
 pub enum MessageDialogResult {
     Ok,
     Cancel,

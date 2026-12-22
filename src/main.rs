@@ -122,6 +122,7 @@ fn main() -> eframe::Result {
 /// Android never runs `main`: it is only here because this file is also the root of the
 /// desktop binary. The app starts in `android_main`.
 #[cfg(target_os = "android")]
+#[allow(dead_code)]
 fn main() {}
 
 /// Android: NativeActivity loads this library and calls this on its own thread.

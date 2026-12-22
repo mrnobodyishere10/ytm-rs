@@ -233,19 +233,19 @@ impl Media {
 
     fn show(&mut self) {
         #[cfg(target_os = "android")]
-        if self.enabled {
-            if let Some(t) = &self.track {
-                let pos = self.sent.as_ref().map(|s| s.pos).unwrap_or_default();
-                crate::android_bridge::set_playback(
-                    &t.title,
-                    &t.artist,
-                    t.album.as_deref().unwrap_or_default(),
-                    t.cover.as_deref().unwrap_or_default(),
-                    self.playing.unwrap_or(false),
-                    pos.as_millis() as i64,
-                    t.len.map(|d| d.as_millis() as i64).unwrap_or(0),
-                );
-            }
+        if self.enabled
+            && let Some(t) = &self.track
+        {
+            let pos = self.sent.as_ref().map(|s| s.pos).unwrap_or_default();
+            crate::android_bridge::set_playback(
+                &t.title,
+                &t.artist,
+                t.album.as_deref().unwrap_or_default(),
+                t.cover.as_deref().unwrap_or_default(),
+                self.playing.unwrap_or(false),
+                pos.as_millis() as i64,
+                t.len.map(|d| d.as_millis() as i64).unwrap_or(0),
+            );
         }
         if let Some(t) = &self.track
             && let Some(controls) = &mut self.controls

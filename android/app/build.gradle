@@ -15,7 +15,7 @@ def ciVersionCode = (System.getenv('ANDROID_VERSION_CODE') ?: '1').isInteger() ?
 // ANDROID_KEY_PASSWORD. Without them the release build is unsigned and CI falls
 // back to publishing the debug build, clearly labelled as such.
 def keystorePath = System.getenv('ANDROID_KEYSTORE')
-def hasSigning = keystorePath != null && file(keystorePath).exists() && System.getenv('ANDROID_KEYSTORE_PASSWORD') && System.getenv('ANDROID_KEY_ALIAS') && System.getenv('ANDROID_KEY_PASSWORD')
+def hasSigning = keystorePath && file(keystorePath).exists() && System.getenv('ANDROID_KEYSTORE_PASSWORD') && System.getenv('ANDROID_KEY_ALIAS') && System.getenv('ANDROID_KEY_PASSWORD')
 
 android {
     namespace 'rs.ytm.android'
