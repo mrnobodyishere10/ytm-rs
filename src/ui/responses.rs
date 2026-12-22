@@ -17,7 +17,107 @@ use super::dialogs::DownloadConfirmation;
 use super::{Action, App, Dialog, HomeState, LibTab, Page, PlayingAs, Repeat, Sleep, SongCredits, dev_var};
 
 impl App {
+    /// Events from the Android Java bridge (MediaSession buttons, audio focus,
+    /// headset unplug, deep links, shared text, Back, picture-in-picture).
+    /// A no-op everywhere else: the queue is always empty there.
+    fn drain_android(&mut self, ctx: &egui::Context) {
+        use std::sync::Mutex;
+        // Volume before a duck, and whether a transient focus loss paused us.
+        static DUCKED: Mutex<Option<f32>> = Mutex::new(None);
+        static RESUME_ON_FOCUS: Mutex<bool> = Mutex::new(false);
+        static LAST_BACK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        for event in crate::android_bridge::poll_events() {
+            let media_event = match event.as_str() {
+                "media:play" => Some(MediaControlEvent::Play),
+                "media:pause" | "media:noisy" => Some(MediaControlEvent::Pause),
+                "media:stop" => Some(MediaControlEvent::Stop),
+                "media:next" => Some(MediaControlEvent::Next),
+                "media:prev" => Some(MediaControlEvent::Previous),
+                _ => event
+                    .strip_prefix("media:seek:")
+                    .and_then(|ms| ms.parse::<u64>().ok())
+                    .map(|ms| MediaControlEvent::SetPosition(souvlaki::MediaPosition(Duration::from_millis(ms)))),
+            };
+            if let Some(ev) = media_event {
+                if let Some(m) = &self.media {
+                    m.inject(ev);
+                }
+                continue;
+            }
+            match event.as_str() {
+                "focus:loss" => {
+                    if self.playing() {
+                        self.audio.send(AudioCmd::Pause);
+                    }
+                }
+                "focus:transient" => {
+                    if self.playing() {
+                        *RESUME_ON_FOCUS.lock().unwrap() = true;
+                        self.audio.send(AudioCmd::Pause);
+                    }
+                }
+                "focus:duck" => {
+                    let mut ducked = DUCKED.lock().unwrap();
+                    if ducked.is_none() {
+                        *ducked = Some(self.audio.volume());
+                        self.audio.set_volume(self.audio.volume() * 0.2);
+                    }
+                }
+                "focus:gain" => {
+                    if let Some(v) = DUCKED.lock().unwrap().take() {
+                        self.audio.set_volume(v);
+                    }
+                    if std::mem::take(&mut *RESUME_ON_FOCUS.lock().unwrap()) {
+                        self.audio.send(AudioCmd::Resume);
+                    }
+                }
+                "back" => {
+                    if self.fullscreen || self.np_open || self.settings_open
+                        || self.search_all_shown().is_some() || !self.back.is_empty()
+                    {
+                        self.nav_back(ctx);
+                    } else {
+                        // Let an open dialog/menu take it as Escape first; a
+                        // second Back at the root sends the app to the
+                        // background (playback keeps going in the service).
+                        let mut last = LAST_BACK.lock().unwrap();
+                        let again = last.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                        if again {
+                            *last = None;
+                            crate::android_bridge::move_to_back();
+                        } else {
+                            *last = Some(std::time::Instant::now());
+                            ctx.input_mut(|i| {
+                                i.events.push(egui::Event::Key {
+                                    key: egui::Key::Escape,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: egui::Modifiers::NONE,
+                                });
+                            });
+                        }
+                    }
+                }
+                "pip:enter" | "pip:exit" | "service:started" | "service:stopped" => {
+                    log::info!("android: {event}");
+                }
+                _ => {
+                    if let Some(url) = event.strip_prefix("deeplink:").or_else(|| event.strip_prefix("share:")) {
+                        if let Some(link) = crate::link::parse(url) {
+                            crate::deeplink::push(link);
+                            ctx.request_repaint();
+                        } else {
+                            log::info!("android: unhandled link {url}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn pump(&mut self, ctx: &egui::Context, now: f64) {
+        self.drain_android(ctx);
         let cover = self.media_cover.lock().unwrap().take();
         // The listed track's art.
         if let Some((id, file)) = cover
@@ -290,7 +390,7 @@ impl App {
                     && max_height == self.video_quality
                 {
                     let none = stream.is_none();
-                    *player = stream.map(|s| crate::video::Player::start(s, self.audio.status.clone(), self.backend.video_refresher(video_id, max_height)));
+                    *player = stream.map(|s| crate::video::Player::start(s, self.audio.status.clone(), self.backend.video_refresher(video_id, max_height), self.backend.visionos_hls_flag()));
                     if none {
                         // Not the picture from before a change of quality, frozen.
                         self.video_frame = None;
@@ -569,19 +669,21 @@ impl App {
                     self.segments = Some((video_id, segments));
                 }
             }
-            Resp::Heatmap { video_id, heatmap } => {
-                match heatmap {
-                    Ok(heatmap) => {
+            Resp::Heatmap { video_id, info } => {
+                match info {
+                    Ok(crate::heatmap::WatchInfo { heatmap, likes }) => {
                         match &heatmap {
                             Some(h) => log::info!("most replayed {video_id}: {:.0} s, peak {:?}", h.secs, h.peak.map(|p| (p * h.secs).round())),
                             None => log::info!("most replayed {video_id}: none"),
                         }
+                        self.likes.insert(video_id.clone(), likes);
                         self.heatmaps.insert(video_id, heatmap);
                     }
                     // Asked again the next time it plays.
                     Err(e) => {
                         log::warn!("most replayed {video_id}: {e}");
                         self.heatmaps.remove(&video_id);
+                        self.likes.remove(&video_id);
                     }
                 }
             }

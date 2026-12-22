@@ -142,9 +142,14 @@ pub struct Video {
 impl Video {
     /// When the URL stops working (Unix time, s).
     pub fn expires(&self) -> Option<u64> {
-        let url = url::Url::parse(&self.url).ok()?;
-        url.query_pairs().find(|(k, _)| k == "expire")?.1.parse().ok()
+        expires(&self.url)
     }
+}
+
+/// When a googlevideo `url` stops working (Unix time, s): its `expire`.
+pub fn expires(url: &str) -> Option<u64> {
+    let url = url::Url::parse(url).ok()?;
+    url.query_pairs().find(|(k, _)| k == "expire")?.1.parse().ok()
 }
 
 /// The videos in yt-dlp's `-j` output.
@@ -419,6 +424,15 @@ static SWAP: RwLock<()> = RwLock::new(());
 /// How many newer files are waiting for `SWAP`.
 static SWAPPING: AtomicUsize = AtomicUsize::new(0);
 
+/// How many newer files have taken an older one's place this session.
+static SWAPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Goes up each time a newer yt-dlp (or another program fetched as it is) takes an
+/// older one's place: what the older one answered is not reused after that.
+pub fn swapped() -> u64 {
+    SWAPPED.load(Ordering::Relaxed)
+}
+
 /// `SWAP` for reading, waited for until `stop` is set.
 fn in_place(stop: &AtomicBool) -> Result<RwLockReadGuard<'static, ()>, Cancelled> {
     loop {
@@ -518,9 +532,12 @@ fn swap(tmp: &Path, bin: &Path) -> std::io::Result<()> {
         })?;
         // Still there if a song is running it: `tidy` has it later.
         let _ = std::fs::remove_file(&old);
+        SWAPPED.fetch_add(1, Ordering::Relaxed);
         return Ok(());
     }
-    std::fs::rename(tmp, bin)
+    std::fs::rename(tmp, bin)?;
+    SWAPPED.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Where Windows has the program a newer one replaced: it can't be overwritten while a
@@ -635,7 +652,16 @@ async fn with_newer<T, F: Future<Output = (Option<SystemTime>, anyhow::Result<T>
 
 /// `cancel`: the stream isn't wanted any more, so a wait for it, or for yt-dlp, ends
 /// (`Cancelled`).
+#[cfg_attr(target_os = "android", allow(unreachable_code))]
 pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+    // Android cannot execute downloaded helper binaries (and the Linux builds
+    // would not run there anyway): fail at once instead of downloading them.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (http, data_dir, cookie, video_id, format, cancel);
+        anyhow::bail!("this song needs yt-dlp, which isn't available in the Android app yet");
+    }
+    #[allow(unreachable_code)]
     let until = Instant::now() + FETCH_WAIT;
     let (bin, newer) = ensure(http, data_dir, YTDLP, until, cancel).await?;
     // Signed in, yt-dlp can't get at the audio without solving YouTube's challenges: with

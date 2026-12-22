@@ -265,7 +265,12 @@ pub fn open_in_editor(path: &std::path::Path) {
     let cmd = std::process::Command::new("notepad").arg(path).spawn();
     #[cfg(target_os = "macos")]
     let cmd = std::process::Command::new("open").arg("-t").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    let cmd = {
+        crate::android_bridge::toast("Editing the theme file isn't available in the Android app yet");
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no text editor on Android"))
+    };
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let cmd = crate::open::url(path);
     if let Err(e) = cmd {
         log::warn!("theme file: couldn't open {}: {e}", path.display());
