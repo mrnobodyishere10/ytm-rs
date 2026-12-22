@@ -1073,7 +1073,11 @@ pub fn bottom_nav(app: &mut App, ui: &mut Ui, live: bool) {
         let font = if selected { theme::semibold(11.5) } else { theme::regular(11.5) };
         let g = widgets::galley_based(ui, label, font, Color32::PLACEHOLDER, w - 8.0, widgets::ui_base());
         ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 42.0), g, fg);
-        if resp.clicked() {
+        // A long press on Search listens instead: Recognize, without hunting
+        // for its button in the search box.
+        if i == 1 && resp.secondary_clicked() {
+            super::recognize::toggle(app);
+        } else if resp.clicked() {
             match i {
                 0 => app.actions.push(Action::Go(Page::Home)),
                 1 => app.palette.toggle(),
