@@ -556,7 +556,18 @@ public final class AndroidBridge {
                         int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                         try {
-                            a.getContentResolver().takePersistableUriPermission(uri, flags);
+                            if (flags == (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                                a.getContentResolver().takePersistableUriPermission(uri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                            } else if (flags == Intent.FLAG_GRANT_READ_URI_PERMISSION) {
+                                a.getContentResolver().takePersistableUriPermission(uri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            } else if (flags == Intent.FLAG_GRANT_WRITE_URI_PERMISSION) {
+                                a.getContentResolver().takePersistableUriPermission(uri,
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                            }
                             prefs(a).edit().putString("downloads_tree", uri.toString()).apply();
                         } catch (SecurityException ignored) {
                         }
