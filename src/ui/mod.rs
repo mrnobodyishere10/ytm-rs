@@ -3137,19 +3137,6 @@ impl eframe::App for App {
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
             }
-            if beside_bar && let Some(side) = &side {
-                let [x, y] = look.chrome.bar_margin;
-                let r = egui::Panel::bottom("player").resizable(false)
-                    .exact_size(self.bar_height())
-                    .frame(egui::Frame::new().inner_margin(egui::Margin { left: x as i8, right: x as i8, top: 0, bottom: y as i8 }))
-                    .show_separator_line(false)
-                    .show(ui, |ui| ui.max_rect())
-                    .inner;
-                // Now playing covers the sidebar: as it opens, the bar goes where it is without one.
-                let slot = r.with_min_x(r.left() - side.as_ref().map_or(0.0, |side| side.response.rect.width()));
-                floating_slot = Some(shell::floating_rect_beside(look, slot, r.left()).lerp_towards(&shell::floating_rect(look, slot), np));
-                side_foot = side.as_ref().map(|side| side.response.rect.with_min_y(screen.bottom() - self.bar_height()));
-            }
             let q = theme::anim_bool(&ctx, "queue-drawer", self.queue_open && !self.np_open, 0.25).min(1.0);
             if q > 0.01 && screen.width() < 1000.0 {
                 // No room to give it without crushing the page: it floats over that instead,
