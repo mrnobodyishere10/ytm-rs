@@ -73,6 +73,7 @@ impl App {
                 }
                 "back" => {
                     if self.fullscreen || self.np_open || self.settings_open
+                        || self.queue_open || self.palette.is_open() || self.dialog.is_some()
                         || self.search_all_shown().is_some() || !self.back.is_empty()
                     {
                         self.nav_back(ctx);
