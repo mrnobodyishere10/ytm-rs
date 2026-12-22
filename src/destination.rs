@@ -186,6 +186,10 @@ pub fn set_allowed(on: bool) {
 
 /// Starts looking for speakers, if that's allowed: they come and go in `receivers()`.
 pub fn discover() {
+    // Android filters multicast packets unless the app holds a multicast lock;
+    // without it mDNS discovery silently finds nothing.
+    #[cfg(target_os = "android")]
+    crate::android_bridge::acquire_multicast();
     airplay::discover();
     chromecast::discover();
 }
@@ -193,6 +197,8 @@ pub fn discover() {
 /// Stops looking for speakers, forgetting the ones found, until `discover` again: for
 /// when nothing needs them (the music plays here and the "Play on" menu is closed).
 pub fn stop_looking() {
+    #[cfg(target_os = "android")]
+    crate::android_bridge::release_multicast();
     airplay::stop();
     chromecast::stop();
 }

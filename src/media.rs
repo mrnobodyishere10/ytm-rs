@@ -71,6 +71,10 @@ impl Direct {
 pub struct Media {
     /// None while Settings › Window › Media controls is off, or where the OS has none.
     controls: Option<MediaControls>,
+    /// Android: souvlaki has no platform there, so the Java bridge's
+    /// MediaSession/foreground service is driven instead; this is its switch.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    enabled: bool,
     hwnd: Option<*mut std::ffi::c_void>,
     tx: Sender<MediaControlEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -107,6 +111,7 @@ impl Media {
         let thumbbar = hwnd.and_then(|h| thumbbar::ThumbBar::install(h, tx.clone(), wake.clone()));
         Self {
             controls: None,
+            enabled: false,
             hwnd,
             tx,
             wake,
@@ -127,7 +132,23 @@ impl Media {
     /// Settings › Window › Media controls. Off takes the app out of the OS's media controls
     /// (on Windows the overlay beside the volume, which media keys bring up), and the
     /// keyboard's play and pause keys stop reaching it. On puts it back with what's playing.
+    #[cfg_attr(target_os = "android", allow(unreachable_code))]
     pub fn set_enabled(&mut self, on: bool) {
+        #[cfg(target_os = "android")]
+        {
+            if on == self.enabled {
+                return;
+            }
+            self.enabled = on;
+            if on {
+                crate::android_bridge::request_notification_permission();
+                self.sent = None;
+                self.show();
+            } else {
+                crate::android_bridge::stop_playback();
+            }
+            return;
+        }
         if on == self.controls.is_some() {
             return;
         }
@@ -163,6 +184,15 @@ impl Media {
             .map_err(|e| log::warn!("media controls attach failed: {e:?}"))
             .ok()?;
         Some(controls)
+    }
+
+    /// An event from outside souvlaki (the Android MediaSession): play/pause go
+    /// straight to the player when they can, as souvlaki's own events do.
+    pub fn inject(&self, ev: MediaControlEvent) {
+        if !self.direct.handle(&ev) {
+            let _ = self.tx.send(ev);
+        }
+        (self.wake)();
     }
 
     /// See `Direct::set_open`.
@@ -202,6 +232,21 @@ impl Media {
     }
 
     fn show(&mut self) {
+        #[cfg(target_os = "android")]
+        if self.enabled {
+            if let Some(t) = &self.track {
+                let pos = self.sent.as_ref().map(|s| s.pos).unwrap_or_default();
+                crate::android_bridge::set_playback(
+                    &t.title,
+                    &t.artist,
+                    t.album.as_deref().unwrap_or_default(),
+                    t.cover.as_deref().unwrap_or_default(),
+                    self.playing.unwrap_or(false),
+                    pos.as_millis() as i64,
+                    t.len.map(|d| d.as_millis() as i64).unwrap_or(0),
+                );
+            }
+        }
         if let Some(t) = &self.track
             && let Some(controls) = &mut self.controls
         {
@@ -246,6 +291,21 @@ impl Media {
         self.resend = false;
         self.sent = Some(Sent { playing, pos, at: now });
         let progress = Some(MediaPosition(pos));
+        #[cfg(target_os = "android")]
+        if self.enabled {
+            match &self.track {
+                Some(t) => crate::android_bridge::set_playback(
+                    &t.title,
+                    &t.artist,
+                    t.album.as_deref().unwrap_or_default(),
+                    t.cover.as_deref().unwrap_or_default(),
+                    playing,
+                    pos.as_millis() as i64,
+                    t.len.map(|d| d.as_millis() as i64).unwrap_or(0),
+                ),
+                None => crate::android_bridge::stop_playback(),
+            }
+        }
         if let Some(controls) = &mut self.controls {
             let _ = controls.set_playback(if playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
         }

@@ -4,7 +4,7 @@
 //! started that way finds no display and can't start. The children get the environment
 //! the app itself was started with.
 // The spawn is Linux's (and the BSDs'); the rest is plain and tested everywhere.
-#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#![cfg_attr(not(all(unix, not(any(target_os = "macos", target_os = "android")))), allow(dead_code))]
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
@@ -59,8 +59,20 @@ fn command(target: &OsStr, original: Option<&Original>) -> Command {
     cmd
 }
 
-/// Open a link or a path with the desktop's opener.
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Open a link or a path with the desktop's opener. On Android, links go to the
+/// system browser through the Java bridge; local paths have no opener there.
+#[cfg(target_os = "android")]
+pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
+    let target = target.as_ref().to_string_lossy();
+    if (target.starts_with("https://") || target.starts_with("http://") || target.starts_with("mailto:") || target.starts_with("tel:"))
+        && crate::android_bridge::open_url(&target)
+    {
+        return Ok(());
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no opener for this on Android"))
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
     use std::process::Stdio;
     let original = Original::from_env(|k| std::env::var_os(k));
@@ -79,7 +91,27 @@ pub struct DrainLinks(pub egui::Context);
 
 impl Drop for DrainLinks {
     fn drop(&mut self) {
-        #[cfg(all(unix, not(target_os = "macos")))]
+        // Android: eframe cannot open links itself there, so they go to the
+        // system browser through the Java bridge instead of xdg-open.
+        #[cfg(target_os = "android")]
+        {
+            let mut links = Vec::new();
+            self.0.output_mut(|o| {
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::OpenUrl(u) => {
+                        links.push(u.url.clone());
+                        false
+                    }
+                    _ => true,
+                })
+            });
+            for link in links {
+                if !crate::android_bridge::open_url(&link) {
+                    log::warn!("couldn't open {link}");
+                }
+            }
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
         {
             let mut links = Vec::new();
             self.0.output_mut(|o| {

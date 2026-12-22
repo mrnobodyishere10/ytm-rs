@@ -352,7 +352,23 @@ mod os {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+/// Android: keeping the system awake while playing is the playback service's
+/// wake lock; keeping the display on (video, or the setting) is the window flag.
+#[cfg(target_os = "android")]
+mod os {
+    use super::Keep;
+
+    #[derive(Default)]
+    pub struct Hold;
+
+    impl Hold {
+        pub fn set(&mut self, keep: Keep) {
+            crate::android_bridge::set_keep_screen_on(keep == Keep::Display);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
 mod os {
     use super::Keep;
 

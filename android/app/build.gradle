@@ -2,6 +2,21 @@ plugins {
     id 'com.android.application'
 }
 
+// The app version comes from Cargo.toml, so the APK and the desktop app agree.
+def cargoVersion = {
+    def text = file('../../Cargo.toml').text
+    def matcher = text =~ /(?m)^version\s*=\s*"([^"]+)"/
+    matcher.find() ? matcher.group(1) : '0.0.0'
+}()
+// CI passes a monotonically increasing code; local builds stay at 1.
+def ciVersionCode = (System.getenv('ANDROID_VERSION_CODE') ?: '1').isInteger() ? (System.getenv('ANDROID_VERSION_CODE') ?: '1').toInteger() : 1
+// Release signing comes from the environment (CI secrets), never from the repo:
+// ANDROID_KEYSTORE (path), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+// ANDROID_KEY_PASSWORD. Without them the release build is unsigned and CI falls
+// back to publishing the debug build, clearly labelled as such.
+def keystorePath = System.getenv('ANDROID_KEYSTORE')
+def hasSigning = keystorePath != null && file(keystorePath).exists() && System.getenv('ANDROID_KEYSTORE_PASSWORD') && System.getenv('ANDROID_KEY_ALIAS') && System.getenv('ANDROID_KEY_PASSWORD')
+
 android {
     namespace 'rs.ytm.android'
     compileSdk 35
@@ -9,12 +24,39 @@ android {
     defaultConfig {
         applicationId 'rs.ytm.android'
         minSdk 26
-        // 34: the app draws inside the system bars. 35 would draw under them.
-        targetSdk 34
-        versionCode 1
-        versionName '0.4.2-android'
+        // 35 draws edge-to-edge; MainActivity pads the content view by the
+        // system-bar/cutout insets so nothing hides under them.
+        targetSdk 35
+        versionCode ciVersionCode
+        versionName cargoVersion
         ndk {
-            abiFilters 'arm64-v8a'
+            // -PandroidAbi=x86_64 for the emulator smoke build; phones are arm64.
+            abiFilters project.hasProperty('androidAbi') ? project.property('androidAbi') : 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        if (hasSigning) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            minifyEnabled false
         }
     }
 
@@ -29,6 +71,14 @@ android {
             jniLibs.srcDirs = ['src/main/jniLibs']
         }
     }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+        // The app is a native canvas; missing translations and content
+        // descriptions are tracked in the roadmap, not lint failures.
+        disable 'MissingTranslation', 'ContentDescription', 'HardcodedText'
+    }
 }
 
 dependencies {
@@ -39,4 +89,6 @@ dependencies {
     // GameActivity, for the on-screen keyboard. android-activity brings its own native
     // glue layer, so prefab stays off (see its README).
     implementation 'androidx.games:games-activity:4.4.0'
+    // SAF folder mirroring for downloads.
+    implementation 'androidx.documentfile:documentfile:1.0.1'
 }

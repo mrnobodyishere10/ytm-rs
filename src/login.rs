@@ -90,8 +90,33 @@ pub const SPOTIFY_FLAG: &str = "--login-spotify";
 pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
     #[cfg(target_os = "android")]
     {
-        let _ = (site, profile_dir);
-        done(Outcome::Failed("signing in isn't available in the Android app yet".to_owned()));
+        // No child process or system webview window here: the Java bridge opens
+        // a WebView activity and hands the session cookie back. Blocking, so it
+        // runs on its own thread like the desktop flow. Google may refuse
+        // sign-in inside an embedded WebView; the paste-cookie flow in Settings
+        // remains the fallback, and the failure says so.
+        let _ = profile_dir;
+        std::thread::Builder::new()
+            .name("login".into())
+            .spawn(move || {
+                let name = match site {
+                    Site::Google => "google",
+                    Site::Spotify => "spotify",
+                };
+                done(match crate::android_bridge::start_login(name) {
+                    Some(result) if result == "ERROR:cancelled" => Outcome::Cancelled,
+                    Some(result) => match result.strip_prefix("ERROR:") {
+                        Some(e) => Outcome::Failed(format!(
+                            "sign-in didn't finish ({e}); pasting cookies in Settings still works"
+                        )),
+                        None => Outcome::Cookie(result),
+                    },
+                    None => Outcome::Failed(
+                        "sign-in didn't finish; pasting cookies in Settings still works".to_owned(),
+                    ),
+                });
+            })
+            .expect("spawn login thread");
         return;
     }
     std::thread::Builder::new()
@@ -280,6 +305,10 @@ fn domain_matches(host: &str, domain: &str) -> bool {
 /// signing in). The browser processes can hold its files for a moment after the
 /// window closes, so it tries again for a few seconds; blocks meanwhile.
 pub fn forget(profile_dir: &std::path::Path) {
+    // Android's WebView keeps its cookies in the app's WebView store, not in
+    // the profile folder: clear those too, or the next sign-in is not fresh.
+    #[cfg(target_os = "android")]
+    crate::android_bridge::clear_web_data();
     for tries in 1..=10 {
         match std::fs::remove_dir_all(profile_dir) {
             Ok(()) => return,

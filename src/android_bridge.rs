@@ -1,0 +1,435 @@
+//! Rust side of the Android Java bridge (`android/.../AndroidBridge.java`).
+//!
+//! On Android this calls the Java static methods over JNI: playback service and
+//! MediaSession state, audio focus, SAF file picking, WebView sign-in, the
+//! Keystore vault, multicast lock, system proxy and deep-link/share/Back events
+//! (queued in Java, polled here once a frame).
+//!
+//! Everywhere else the same functions exist and do nothing, so callers need no
+//! `cfg` of their own beyond choosing when to call them.
+
+use std::path::PathBuf;
+
+#[cfg(target_os = "android")]
+mod imp {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    use base64::Engine;
+    use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+    use jni::{JNIEnv, JavaVM};
+
+    static VM: OnceLock<usize> = OnceLock::new();
+    static ACTIVITY: Mutex<Option<usize>> = Mutex::new(None);
+    static VIDEO_PLAYING: AtomicBool = AtomicBool::new(false);
+    static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
+    pub fn init(app: &android_activity::AndroidApp) {
+        let _ = VM.set(app.vm_as_ptr() as usize);
+        *ACTIVITY.lock().unwrap() = Some(app.activity_as_ptr() as usize);
+    }
+
+    fn vm() -> Option<JavaVM> {
+        let ptr = *VM.get()? as *mut jni::sys::JavaVM;
+        // SAFETY: the pointer android-activity handed us at startup; it stays
+        // valid for the life of the process.
+        unsafe { JavaVM::from_raw(ptr) }.ok()
+    }
+
+    fn bridge_class(env: &mut JNIEnv) -> Option<JClass<'static>> {
+        if let Some(class) = CLASS.get() {
+            // SAFETY: a global reference we own for the life of the process.
+            return Some(unsafe { JClass::from_raw(class.as_obj().as_raw()) });
+        }
+        // find_class on a native thread uses the system class loader and cannot
+        // see app classes; go through the activity's class loader instead.
+        let activity_ptr = (*ACTIVITY.lock().unwrap())? as jni::sys::jobject;
+        // SAFETY: a JNI global reference owned by android-activity; never freed here.
+        let activity = unsafe { JObject::from_raw(activity_ptr) };
+        let class_obj = match env.call_method(&activity, "getClass", "()Ljava/lang/Class;", &[]).and_then(|v| v.l()) { Ok(v) => v, Err(_) => { let _ = env.exception_clear(); return None; } };
+        let loader = env
+            .call_method(&class_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        let name = env.new_string("rs.ytm.android.AndroidBridge").ok()?;
+        let name_obj: JObject = name.into();
+        let loaded = env
+            .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name_obj)])
+            .ok()?
+            .l()
+            .ok()?;
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+            return None;
+        }
+        let global = env.new_global_ref(&loaded).ok()?;
+        let _ = CLASS.set(global);
+        let class = CLASS.get()?;
+        // SAFETY: as above.
+        Some(unsafe { JClass::from_raw(class.as_obj().as_raw()) })
+    }
+
+    enum Arg<'a> {
+        Str(&'a str),
+        Bool(bool),
+        Int(i32),
+    }
+
+    fn with_env<T>(f: impl FnOnce(&mut JNIEnv) -> Option<T>) -> Option<T> {
+        let vm = vm()?;
+        let mut attached = None;
+        let mut env = match vm.get_env() {
+            Ok(env) => env,
+            Err(_) => {
+                attached = Some(vm.attach_current_thread().ok()?);
+                // SAFETY: the guard lives until the end of this function.
+                unsafe { JNIEnv::from_raw(attached.as_ref()?.get_raw()) }.ok()?
+            }
+        };
+        // The UI thread never returns to Java, so local refs must not pile up.
+        let result = env.with_local_frame(32, |env| Ok::<Option<T>, jni::errors::Error>(f(env)));
+        match result {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = env.exception_clear();
+                None
+            }
+        }
+    }
+
+    fn build_values<'a>(env: &mut JNIEnv, args: &[Arg], objects: &'a mut Vec<JObject<'static>>) -> Option<Vec<JValue<'a>>> {
+        objects.reserve(args.len());
+        for arg in args {
+            if let Arg::Str(text) = arg {
+                match env.new_string(text) {
+                    Ok(value) => objects.push(value.into()),
+                    Err(_) => {
+                        let _ = env.exception_clear();
+                        return None;
+                    }
+                }
+            }
+        }
+        let mut object_iter = objects.iter();
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            match arg {
+                Arg::Str(_) => values.push(JValue::Object(object_iter.next()?)),
+                Arg::Bool(b) => values.push(JValue::Bool(if *b { 1 } else { 0 })),
+                Arg::Int(i) => values.push(JValue::Int(*i)),
+            }
+        }
+        Some(values)
+    }
+
+    fn call(name: &str, sig: &str, args: &[Arg]) -> Option<jni::objects::JValueOwned<'static>> {
+        with_env(|env| {
+            let class = bridge_class(env)?;
+            let mut objects = Vec::new();
+            let values = build_values(env, args, &mut objects)?;
+            let result = env.call_static_method(&class, name, sig, &values);
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+                return None;
+            }
+            result.ok()
+        })
+    }
+
+    fn call_void(name: &str, sig: &str, args: &[Arg]) {
+        let _ = call(name, sig, args);
+    }
+
+    fn call_bool(name: &str, sig: &str, args: &[Arg]) -> bool {
+        call(name, sig, args).and_then(|v| v.z().ok()).unwrap_or(false)
+    }
+
+    fn call_int(name: &str, sig: &str, args: &[Arg]) -> Option<i32> {
+        call(name, sig, args).and_then(|v| v.i().ok())
+    }
+
+    fn call_string(name: &str, sig: &str, args: &[Arg]) -> Option<String> {
+        with_env(|env| {
+            let class = bridge_class(env)?;
+            let mut objects = Vec::new();
+            let values = build_values(env, args, &mut objects)?;
+            let result = env.call_static_method(&class, name, sig, &values);
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+                return None;
+            }
+            let object = result.ok()?.l().ok()?;
+            if object.is_null() {
+                return None;
+            }
+            let jstring = JString::from(object);
+            let text = match env.get_string(&jstring) {
+                Ok(text) => text,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    return None;
+                }
+            };
+            Some(text.to_string_lossy().into_owned())
+        })
+    }
+
+    fn await_result(id: i32, timeout_ms: i32) -> Option<String> {
+        let text = call_string("awaitResult", "(II)Ljava/lang/String;", &[Arg::Int(id), Arg::Int(timeout_ms)])?;
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    pub fn poll_events() -> Vec<String> {
+        match call_string("pollEvents", "()Ljava/lang/String;", &[]) {
+            Some(text) if !text.is_empty() => text.lines().map(str::to_owned).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn open_url(url: &str) -> bool {
+        call_bool("openUrl", "(Ljava/lang/String;)Z", &[Arg::Str(url)])
+    }
+
+    pub fn share_text(text: &str) -> bool {
+        call_bool("shareText", "(Ljava/lang/String;)Z", &[Arg::Str(text)])
+    }
+
+    pub fn toast(message: &str) {
+        call_void("toast", "(Ljava/lang/String;)V", &[Arg::Str(message)]);
+    }
+
+    pub fn finish_activity() {
+        call_void("finishActivity", "()V", &[]);
+    }
+
+    pub fn move_to_back() {
+        call_void("moveToBack", "()V", &[]);
+    }
+
+    pub fn set_keep_screen_on(on: bool) {
+        call_void("setKeepScreenOn", "(Z)V", &[Arg::Bool(on)]);
+    }
+
+    pub fn set_video_playing(playing: bool) {
+        if VIDEO_PLAYING.swap(playing, Ordering::Relaxed) != playing {
+            call_void("setVideoPlaying", "(Z)V", &[Arg::Bool(playing)]);
+        }
+    }
+
+    pub fn enter_pip() -> bool {
+        call_bool("enterPip", "()Z", &[])
+    }
+
+    pub fn request_notification_permission() {
+        call_void("requestNotificationPermission", "()V", &[]);
+    }
+
+    pub fn system_proxy() -> Option<String> {
+        call_string("systemProxy", "()Ljava/lang/String;", &[]).filter(|s| !s.is_empty())
+    }
+
+    pub fn set_playback(title: &str, artist: &str, album: &str, cover: &str, playing: bool, position_ms: i64, duration_ms: i64) {
+        let encoded = format!(
+            "{title}\u{1f}{artist}\u{1f}{album}\u{1f}{cover}\u{1f}{}\u{1f}{position_ms}\u{1f}{duration_ms}",
+            if playing { 1 } else { 0 }
+        );
+        call_void("setPlayback", "(Ljava/lang/String;)V", &[Arg::Str(&encoded)]);
+    }
+
+    pub fn stop_playback() {
+        call_void("stopPlayback", "()V", &[]);
+    }
+
+    pub fn acquire_multicast() -> bool {
+        call_bool("acquireMulticast", "()Z", &[])
+    }
+
+    pub fn release_multicast() {
+        call_void("releaseMulticast", "()V", &[]);
+    }
+
+    pub fn keystore_encrypt(plain: &[u8]) -> Option<Vec<u8>> {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(plain);
+        let sealed = call_string("keystoreEncrypt", "(Ljava/lang/String;)Ljava/lang/String;", &[Arg::Str(&encoded)])?;
+        if sealed.is_empty() {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD.decode(sealed).ok()
+    }
+
+    pub fn keystore_decrypt(sealed: &[u8]) -> Option<Vec<u8>> {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(sealed);
+        let plain = call_string("keystoreDecrypt", "(Ljava/lang/String;)Ljava/lang/String;", &[Arg::Str(&encoded)])?;
+        if plain.is_empty() {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD.decode(plain).ok()
+    }
+
+    pub fn start_login(site: &str) -> Option<String> {
+        let id = call_int("startLogin", "(Ljava/lang/String;)I", &[Arg::Str(site)])?;
+        await_result(id, 600_000)
+    }
+
+    pub fn start_turnstile(url: &str) -> Option<String> {
+        let id = call_int("startTurnstile", "(Ljava/lang/String;)I", &[Arg::Str(url)])?;
+        await_result(id, 130_000)
+    }
+
+    pub fn clear_web_data() {
+        call_void("clearWebData", "()V", &[]);
+    }
+
+    pub fn pick_files(extensions: &[String], multiple: bool) -> Vec<PathBuf> {
+        let csv = extensions.join(",");
+        let Some(id) = call_int("pickFiles", "(Ljava/lang/String;Z)I", &[Arg::Str(&csv), Arg::Bool(multiple)]) else {
+            return Vec::new();
+        };
+        match await_result(id, 600_000) {
+            Some(text) => text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn create_document(file_name: &str, mime: &str) -> Option<String> {
+        let id = call_int(
+            "createDocument",
+            "(Ljava/lang/String;Ljava/lang/String;)I",
+            &[Arg::Str(file_name), Arg::Str(mime)],
+        )?;
+        await_result(id, 600_000)
+    }
+
+    pub fn copy_to_uri(uri: &str, path: &std::path::Path) -> bool {
+        call_bool(
+            "copyToUri",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            &[Arg::Str(uri), Arg::Str(&path.to_string_lossy())],
+        )
+    }
+
+    pub fn pick_folder() -> Option<String> {
+        let id = call_int("pickFolder", "()I", &[])?;
+        await_result(id, 600_000)
+    }
+
+    pub fn chosen_folder() -> String {
+        call_string("chosenFolder", "()Ljava/lang/String;", &[]).unwrap_or_default()
+    }
+
+    pub fn publish_download(path: &std::path::Path, display_name: &str, mime: &str) -> bool {
+        let path = path.to_string_lossy();
+        let media = call_string(
+            "publishToMediaStore",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[Arg::Str(&path), Arg::Str(display_name), Arg::Str(mime)],
+        )
+        .is_some_and(|s| !s.is_empty());
+        let mirrored = call_bool(
+            "mirrorToChosenFolder",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[Arg::Str(&path), Arg::Str(display_name), Arg::Str(mime)],
+        );
+        media || mirrored
+    }
+
+    pub fn open_downloads_folder() -> bool {
+        call_bool("openDownloadsFolder", "()Z", &[])
+    }
+
+    pub fn external_music_dir() -> Option<PathBuf> {
+        call_string("externalMusicDir", "()Ljava/lang/String;", &[])
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub fn cache_dir() -> Option<PathBuf> {
+        call_string("cacheDir", "()Ljava/lang/String;", &[])
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod imp {
+    use std::path::PathBuf;
+
+    pub fn poll_events() -> Vec<String> {
+        Vec::new()
+    }
+    pub fn open_url(_url: &str) -> bool {
+        false
+    }
+    pub fn share_text(_text: &str) -> bool {
+        false
+    }
+    pub fn toast(_message: &str) {}
+    pub fn finish_activity() {}
+    pub fn move_to_back() {}
+    pub fn set_keep_screen_on(_on: bool) {}
+    pub fn set_video_playing(_playing: bool) {}
+    pub fn enter_pip() -> bool {
+        false
+    }
+    pub fn request_notification_permission() {}
+    pub fn system_proxy() -> Option<String> {
+        None
+    }
+    pub fn set_playback(_title: &str, _artist: &str, _album: &str, _cover: &str, _playing: bool, _position_ms: i64, _duration_ms: i64) {}
+    pub fn stop_playback() {}
+    pub fn acquire_multicast() -> bool {
+        false
+    }
+    pub fn release_multicast() {}
+    pub fn keystore_encrypt(_plain: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn keystore_decrypt(_sealed: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn start_login(_site: &str) -> Option<String> {
+        None
+    }
+    pub fn start_turnstile(_url: &str) -> Option<String> {
+        None
+    }
+    pub fn clear_web_data() {}
+    pub fn pick_files(_extensions: &[String], _multiple: bool) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    pub fn create_document(_file_name: &str, _mime: &str) -> Option<String> {
+        None
+    }
+    pub fn copy_to_uri(_uri: &str, _path: &std::path::Path) -> bool {
+        false
+    }
+    pub fn pick_folder() -> Option<String> {
+        None
+    }
+    pub fn chosen_folder() -> String {
+        String::new()
+    }
+    pub fn publish_download(_path: &std::path::Path, _display_name: &str, _mime: &str) -> bool {
+        false
+    }
+    pub fn open_downloads_folder() -> bool {
+        false
+    }
+    pub fn external_music_dir() -> Option<PathBuf> {
+        None
+    }
+    pub fn cache_dir() -> Option<PathBuf> {
+        None
+    }
+}
+
+pub use imp::*;
+
+#[cfg(target_os = "android")]
+pub fn init(app: &android_activity::AndroidApp) {
+    imp::init(app);
+}

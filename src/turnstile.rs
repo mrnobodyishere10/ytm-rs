@@ -9,7 +9,9 @@
 //! because tao and winit can't share a process.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+#[cfg(not(target_os = "android"))]
+use std::time::Instant;
+use std::time::Duration;
 
 // Android has no system webview window to open here (and neither tao nor wry is built for it).
 #[cfg(not(target_os = "android"))]
@@ -66,8 +68,17 @@ document.addEventListener('DOMContentLoaded', function () {
 pub fn obtain(profile_dir: PathBuf) -> anyhow::Result<String> {
     #[cfg(target_os = "android")]
     {
+        // Blocking, as the caller already runs this on a blocking thread: the
+        // Java bridge shows the challenge in a WebView and returns the token.
         let _ = profile_dir;
-        anyhow::bail!("the lyrics verification window isn't available in the Android app yet");
+        return match crate::android_bridge::start_turnstile(CHALLENGE) {
+            Some(token) if !token.starts_with("ERROR:") => Ok(token),
+            Some(result) => anyhow::bail!(
+                "the lyrics verification didn't finish ({})",
+                result.strip_prefix("ERROR:").unwrap_or(&result)
+            ),
+            None => anyhow::bail!("the lyrics verification timed out"),
+        };
     }
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);

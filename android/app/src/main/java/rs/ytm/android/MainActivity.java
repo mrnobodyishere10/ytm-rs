@@ -1,10 +1,130 @@
 package rs.ytm.android;
 
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import androidx.activity.OnBackPressedCallback;
+
 import com.google.androidgamesdk.GameActivity;
 
-/** The app's only screen: GameActivity hands the window and the keyboard to the Rust library. */
+/**
+ * The app's only screen: GameActivity hands the window and the keyboard to the Rust
+ * library. Everything Android-specific that arrives here (deep links, shared text,
+ * the Back button, SAF results, picture-in-picture) is forwarded to Rust as queued
+ * events through {@link AndroidBridge}.
+ */
 public class MainActivity extends GameActivity {
     static {
         System.loadLibrary("ytm_rs");
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        applySafeAreaInsets();
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                AndroidBridge.enqueue("back");
+            }
+        });
+        AndroidBridge.init(this);
+        handleIntent(getIntent());
+    }
+
+    /**
+     * Edge-to-edge (targetSdk 35) without drawing under the system bars or a
+     * display cutout: the content view is padded by those insets, so the Rust
+     * canvas simply gets a smaller, safe rectangle. The IME inset is left
+     * alone; adjustResize and GameActivity handle the keyboard.
+     */
+    private void applySafeAreaInsets() {
+        Window window = getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        View content = findViewById(android.R.id.content);
+        if (content == null) content = window.getDecorView();
+        final View target = content;
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        target.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left, top, right, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = bars.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(left, top, right, bottom);
+            return insets;
+        });
+        target.requestApplyInsets();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        AndroidBridge.init(this);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        Uri data = intent.getData();
+        if (Intent.ACTION_VIEW.equals(action) && data != null) {
+            AndroidBridge.enqueue("deeplink:" + data);
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            CharSequence raw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            String text = raw != null ? raw.toString() : null;
+            if (text != null && !text.trim().isEmpty()) {
+                AndroidBridge.enqueue("share:" + text.trim().replace('\n', ' '));
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        AndroidBridge.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Rust decides: close the open panel/dialog first, finish only at the root.
+        AndroidBridge.enqueue("back");
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (AndroidBridge.videoPlaying) {
+            AndroidBridge.enterPip();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(inPip, newConfig);
+        AndroidBridge.enqueue(inPip ? "pip:enter" : "pip:exit");
     }
 }

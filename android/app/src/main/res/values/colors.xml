@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="aeri_background">#101014</color>
+    <color name="aeri_surface">#1A1A21</color>
+    <color name="aeri_accent">#FF7847</color>
+    <color name="ic_launcher_background">#101014</color>
+</resources>
