@@ -8,8 +8,6 @@
 //! Everywhere else the same functions exist and do nothing, so callers need no
 //! `cfg` of their own beyond choosing when to call them.
 
-use std::path::PathBuf;
-
 #[cfg(target_os = "android")]
 mod imp {
     use std::path::PathBuf;
@@ -79,9 +77,12 @@ mod imp {
 
     fn with_env<T>(f: impl FnOnce(&mut JNIEnv) -> Option<T>) -> Option<T> {
         let vm = vm()?;
-        let mut attached = None;
+        let mut attached;
         let mut env = match vm.get_env() {
-            Ok(env) => env,
+            Ok(env) => {
+                attached = None;
+                env
+            }
             Err(_) => {
                 attached = Some(vm.attach_current_thread().ok()?);
                 // SAFETY: the guard lives until the end of this function.
@@ -99,7 +100,7 @@ mod imp {
         }
     }
 
-    fn build_values<'a>(env: &mut JNIEnv, args: &[Arg], objects: &'a mut Vec<JObject<'static>>) -> Option<Vec<JValue<'a>>> {
+    fn build_values<'a>(env: &mut JNIEnv, args: &[Arg], objects: &'a mut Vec<JObject<'static>>) -> Option<Vec<JValue<'a, 'a>>> {
         objects.reserve(args.len());
         for arg in args {
             if let Arg::Str(text) = arg {
