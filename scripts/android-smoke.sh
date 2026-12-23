@@ -11,12 +11,36 @@ fail() { echo "SMOKE FAIL: $1"; exit 1; }
 
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || fail "install"
 adb shell am start -n rs.ytm.android/.MainActivity || fail "start"
-sleep 25
+
+# Wait for the app to log its layout facts before judging them. A cold
+# emulator start can take well past a fixed sleep, and an absent layout line
+# only proves the app had not drawn yet, not that phone_nav is false. Poll
+# logcat until both the layout and the safe-area insets lines appear.
+WAITED=0
+while :; do
+  adb logcat -d > smoke-shots/logcat.txt
+  if grep -q "android layout:" smoke-shots/logcat.txt \
+     && grep -q "safe-area insets" smoke-shots/logcat.txt; then
+    break
+  fi
+  if ! adb shell pidof rs.ytm.android >/dev/null; then
+    grep -E "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt | tail -50 || true
+    fail "process died after launch"
+  fi
+  if [ "$WAITED" -ge 90 ]; then
+    echo "layout log lines after ${WAITED}s:"
+    grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || echo "(none)"
+    grep -E "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt | tail -50 || true
+    fail "app did not log its layout within 90s"
+  fi
+  sleep 5
+  WAITED=$((WAITED + 5))
+done
+echo "layout logged after ~${WAITED}s"
 adb shell pidof rs.ytm.android >/dev/null || fail "process died after launch"
 adb exec-out screencap -p > smoke-shots/01-home.png
 
 # The app logs its layout facts; a phone must navigate by the bottom bar.
-adb logcat -d > smoke-shots/logcat.txt
 grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || true
 grep -q "phone_nav true" smoke-shots/logcat.txt || fail "phone_nav is not true on a phone"
 grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in logcat"
