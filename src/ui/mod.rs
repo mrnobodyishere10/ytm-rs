@@ -958,6 +958,9 @@ pub struct App {
     rubber_band: bool,
     /// The progress line's knob shown all the time, not only on hover.
     seek_knob_always: bool,
+    /// The quality pill beside the playing song's name, rather than only in Now playing's
+    /// header.
+    quality_badge: bool,
     /// Center the search box in the top bar when there is room.
     centered_search_bar: bool,
     /// On a wide song list, the artists in a column of their own instead of under the title.
@@ -1710,6 +1713,7 @@ impl App {
             smooth_scroll: get("smooth_scroll").is_none_or(|v| v == "1"),
             rubber_band: get("rubber_band").is_none_or(|v| v == "1"),
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
+            quality_badge: get("quality_badge").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
             artist_column: artist_column(get("artist_column").as_deref()),
             time_left: get("time_left").is_some_and(|v| v == "1"),
@@ -2603,6 +2607,32 @@ impl eframe::App for App {
             self.request_liked(false);
         }
         self.sync_look();
+        // On Android, log the layout facts whenever they change: the phone
+        // navigation, the player bar and the safe area all hang off these,
+        // and a clipped bar on a real phone is undiagnosable without them.
+        #[cfg(target_os = "android")]
+        {
+            use std::sync::Mutex;
+            static LAST_LAYOUT: Mutex<Option<(i32, i32, i32, bool)>> = Mutex::new(None);
+            let rect = ctx.content_rect();
+            let facts = (
+                rect.width() as i32,
+                rect.height() as i32,
+                (ctx.pixels_per_point() * 100.0) as i32,
+                shell::phone_nav(ctx),
+            );
+            let mut last = LAST_LAYOUT.lock().unwrap();
+            if *last != Some(facts) {
+                *last = Some(facts);
+                log::info!(
+                    "android layout: {}x{} pt, ppp {:.2}, phone_nav {}",
+                    facts.0,
+                    facts.1,
+                    ctx.pixels_per_point(),
+                    facts.3
+                );
+            }
+        }
         self.pump(ctx, now);
         self.sync_sleep();
         self.sync_staged();
@@ -3145,7 +3175,10 @@ impl eframe::App for App {
                 // Above the player bar, and the bottom navigation under it on a phone.
                 let r = egui::Rect::from_min_size(egui::pos2(screen.right() - w * q, screen.top()), egui::vec2(w, screen.height() - self.bar_height() - nav_h));
                 self.queue_float = Some(r);
-                egui::Area::new(queue_float_layer().id).order(egui::Order::Middle).fixed_pos(r.min).show(&ctx, |ui| {
+                // Read before the drawer draws: a click closes its menus as they're drawn. The first
+                // sees one the sidebar already closed that way, the second one yet to draw.
+                let covered = ctx.any_popup_open() || egui::Popup::is_any_open(&ctx) || ctx.memory(|m| m.top_modal_layer()).is_some();
+                egui::Area::new(queue_float_layer().id).order(egui::Order::Middle).constrain(false).fixed_pos(r.min).show(&ctx, |ui| {
                     ui.allocate_rect(r, egui::Sense::click_and_drag());
                     ui.painter().rect_filled(r, 0.0, theme::panel(0.94));
                     // Its top is still the window's top: the window moves by it, around the heading.
@@ -3154,6 +3187,11 @@ impl eframe::App for App {
                     inner.set_clip_rect(r);
                     shell::queue_drawer(self, &mut inner);
                 });
+                // A click on the page closes it; the player bar, menus and dialogs don't.
+                let clicked = ctx.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
+                if !covered && clicked.is_some_and(|p| p.y < r.bottom() && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)) {
+                    self.queue_open = false;
+                }
             } else if q > 0.01 {
                 // As wide as it was dragged, leaving the page room beside it.
                 let room = screen.width() - side_w - shell::QUEUE_PAGE_MIN;
@@ -3581,6 +3619,7 @@ impl App {
         storage.set_string("smooth_scroll", b(self.smooth_scroll));
         storage.set_string("rubber_band", b(self.rubber_band));
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
+        storage.set_string("quality_badge", b(self.quality_badge));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
         storage.set_string("artist_column", b(self.artist_column));
         storage.set_string("time_left", b(self.time_left));
