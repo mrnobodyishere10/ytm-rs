@@ -728,6 +728,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         app.hidden_home.push(t);
     }
     let loading_more = h.loading_more.is_some();
+    let feed_ended = h.continuation.is_none() && !h.shelves.is_empty();
     if let Some(seed) = more_picks
         && let Some(h) = &mut app.home
     {
@@ -736,7 +737,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
-    } else if h.continuation.is_none() && !h.shelves.is_empty() {
+    } else if feed_ended {
         // The feed ended (a signed-out feed can be only a shelf or two, which
         // left half a phone screen empty): close it with somewhere to go
         // instead of a void under the last shelf.
