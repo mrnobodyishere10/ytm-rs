@@ -64,8 +64,11 @@ public class MainActivity extends GameActivity {
         target.setOnApplyWindowInsetsListener((view, insets) -> {
             int left, top, right, bottom;
             if (Build.VERSION.SDK_INT >= 30) {
+                // No IME inset here: adjustResize already shrinks the window
+                // for the keyboard, so padding for it too shrank the canvas
+                // twice and left the player bar floating/clipped.
                 android.graphics.Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 left = bars.left;
                 top = bars.top;
                 right = bars.right;
@@ -77,6 +80,9 @@ public class MainActivity extends GameActivity {
                 bottom = insets.getSystemWindowInsetBottom();
             }
             view.setPadding(left, top, right, bottom);
+            android.util.Log.i("ytm-rs", "safe-area insets l=" + left + " t=" + top
+                    + " r=" + right + " b=" + bottom
+                    + " view=" + view.getWidth() + "x" + view.getHeight());
             return insets;
         });
         target.requestApplyInsets();

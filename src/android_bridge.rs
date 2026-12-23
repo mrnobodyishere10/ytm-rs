@@ -21,6 +21,26 @@ mod imp {
     static VM: OnceLock<usize> = OnceLock::new();
     static ACTIVITY: Mutex<Option<usize>> = Mutex::new(None);
     static VIDEO_PLAYING: AtomicBool = AtomicBool::new(false);
+    /// Wakes the UI for a frame; set once the egui context exists. Java's
+    /// `enqueue` calls `nativeWake` below so a Back press or media button is
+    /// handled at once instead of waiting for a frame an idle app never draws.
+    static WAKE: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+    pub fn set_wake(wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        *WAKE.lock().unwrap() = Some(wake);
+    }
+
+    /// `AndroidBridge.nativeWake`: an event was just queued in Java.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_rs_ytm_android_AndroidBridge_nativeWake(
+        _env: jni::JNIEnv,
+        _class: jni::objects::JClass,
+    ) {
+        let wake = WAKE.lock().unwrap().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
     static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
     pub fn init(app: &android_activity::AndroidApp) {
@@ -427,6 +447,7 @@ mod imp {
     pub fn poll_events() -> Vec<String> {
         Vec::new()
     }
+    pub fn set_wake(_wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}
     pub fn open_url(_url: &str) -> bool {
         false
     }
