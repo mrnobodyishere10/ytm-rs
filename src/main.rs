@@ -88,6 +88,7 @@ mod tray;
 mod trim;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 mod turnstile;
+mod tv;
 mod ui;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 mod update;
@@ -315,6 +316,9 @@ fn app_main(#[cfg(target_os = "android")] android_app: android_activity::Android
                     c.request_repaint();
                 }
             };
+            // Java events (Back, media buttons, deep links) wake a frame at
+            // once instead of waiting for one an idle app never draws.
+            android_bridge::set_wake(std::sync::Arc::new(wake));
 
             // Links from later launches arrive over a pipe (first instance only).
             deeplink::listen(wake);
@@ -559,7 +563,9 @@ fn init_logging() {
     #[allow(unreachable_code)]
     let mut builder = env_logger::Builder::from_env(
         // A test build can be made more talkative: YTM_DEFAULT_LOG=warn,ytm_rs=debug cargo build.
-        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info")),
+        // The Discord crate warns on every failed connect, and we retry every 15 s while Discord
+        // is closed, which would bury the rest of the log.
+        env_logger::Env::default().default_filter_or(option_env!("YTM_DEFAULT_LOG").unwrap_or("warn,ytm_rs=info,discord_rich_presence=error")),
     );
     if let Some(path) = log_file_path() {
         if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

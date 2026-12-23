@@ -111,7 +111,19 @@ public final class AndroidBridge {
 
     static void enqueue(String event) {
         EVENTS.add(event);
+        // Rust polls the queue once a frame, and an idle app draws no frames:
+        // without this wake a Back press (or a media button, a deep link)
+        // would sit queued until the next touch happened to draw one.
+        try {
+            nativeWake();
+        } catch (UnsatisfiedLinkError ignored) {
+            // The Rust library is not loaded yet (an event from before
+            // MainActivity's static block): the first frame polls anyway.
+        }
     }
+
+    /** Asks Rust for a frame now, so queued events are handled at once. */
+    private static native void nativeWake();
 
     /** All queued events, newline-joined, and the queue cleared. Called from Rust. */
     public static String pollEvents() {
