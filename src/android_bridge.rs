@@ -40,12 +40,21 @@ mod imp {
         if let Some(wake) = wake {
             wake();
         }
+        if let Some(waker) = APP_WAKER.lock().unwrap().as_ref() {
+            waker.wake();
+        }
     }
     static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
+    /// Wakes the native event loop itself. `request_repaint` alone does not
+    /// necessarily rouse winit's Android loop from idle, so a queued Back
+    /// press could still sit unhandled until the next touch.
+    static APP_WAKER: Mutex<Option<android_activity::AndroidAppWaker>> = Mutex::new(None);
 
     pub fn init(app: &android_activity::AndroidApp) {
         let _ = VM.set(app.vm_as_ptr() as usize);
         *ACTIVITY.lock().unwrap() = Some(app.activity_as_ptr() as usize);
+        *APP_WAKER.lock().unwrap() = Some(app.create_waker());
     }
 
     fn vm() -> Option<JavaVM> {

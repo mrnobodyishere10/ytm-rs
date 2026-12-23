@@ -110,6 +110,7 @@ public final class AndroidBridge {
     // ---- events (Java -> Rust) ----
 
     static void enqueue(String event) {
+        if (event.equals("back")) android.util.Log.i("ytm-rs", "back pressed, queued for Rust");
         EVENTS.add(event);
         // Rust polls the queue once a frame, and an idle app draws no frames:
         // without this wake a Back press (or a media button, a deep link)
