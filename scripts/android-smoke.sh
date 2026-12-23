@@ -9,6 +9,18 @@ mkdir -p smoke-shots
 
 fail() { echo "SMOKE FAIL: $1"; exit 1; }
 
+# On failure, print the evidence that is actually in the buffer: the lines
+# about this app first, then the raw tail, so a death with no app lines at
+# all is distinguishable from a crash the filter happened to miss.
+dump_logcat() {
+  echo "--- logcat (ytm-rs|AndroidRuntime|FATAL) ---"
+  grep -E "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt | tail -50
+  grep -qE "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt \
+    || echo "(no matching lines)"
+  echo "--- logcat (last 100 lines) ---"
+  tail -100 smoke-shots/logcat.txt
+}
+
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || fail "install"
 adb shell am start -n rs.ytm.android/.MainActivity || fail "start"
 
@@ -17,20 +29,31 @@ adb shell am start -n rs.ytm.android/.MainActivity || fail "start"
 # only proves the app had not drawn yet, not that phone_nav is false. Poll
 # logcat until both the layout and the safe-area insets lines appear.
 WAITED=0
+SEEN_PID=""
 while :; do
   adb logcat -d > smoke-shots/logcat.txt
   if grep -q "android layout:" smoke-shots/logcat.txt \
      && grep -q "safe-area insets" smoke-shots/logcat.txt; then
     break
   fi
-  if ! adb shell pidof rs.ytm.android >/dev/null; then
-    grep -E "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt | tail -50 || true
-    fail "process died after launch"
+  # `am start` returns before the process is necessarily registered, so an
+  # empty pidof right after launch proves nothing yet. Only call it dead
+  # when a pid was seen and then vanished, or when none ever appeared
+  # within the grace period.
+  PID=$(adb shell pidof rs.ytm.android 2>/dev/null | tr -d '\r' | awk '{print $1}')
+  if [ -n "$PID" ]; then
+    SEEN_PID="$PID"
+  elif [ -n "$SEEN_PID" ]; then
+    dump_logcat
+    fail "process died after launch (pid $SEEN_PID vanished)"
+  elif [ "$WAITED" -ge 30 ]; then
+    dump_logcat
+    fail "process never appeared within 30s of launch"
   fi
   if [ "$WAITED" -ge 90 ]; then
     echo "layout log lines after ${WAITED}s:"
     grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || echo "(none)"
-    grep -E "ytm-rs|AndroidRuntime|FATAL" smoke-shots/logcat.txt | tail -50 || true
+    dump_logcat
     fail "app did not log its layout within 90s"
   fi
   sleep 5
