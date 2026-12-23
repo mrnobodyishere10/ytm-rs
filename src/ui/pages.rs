@@ -736,6 +736,18 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
+    } else if h.continuation.is_none() && !h.shelves.is_empty() {
+        // The feed ended (a signed-out feed can be only a shelf or two, which
+        // left half a phone screen empty): close it with somewhere to go
+        // instead of a void under the last shelf.
+        ui.add_space(18.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+        ui.painter().rect_filled(rect, 14.0, theme::glass(0.06));
+        ui.painter().text(pos2(rect.left() + 18.0, rect.center().y - 10.0), Align2::LEFT_CENTER, crate::tr!("nav-explore"), theme::semibold(16.0), theme::text());
+        ui.painter().text(pos2(rect.left() + 18.0, rect.center().y + 12.0), Align2::LEFT_CENTER, crate::tr!("home-explore-hint"), theme::regular(12.5), theme::text_dim());
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.actions.push(Action::Go(Page::Explore));
+        }
     }
 }
 

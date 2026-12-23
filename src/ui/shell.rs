@@ -2201,6 +2201,13 @@ fn phone_player_bar(app: &mut App, ui: &mut Ui, full: Rect, track: &Option<crate
         }
         text_at(ui, pos2(text_x, cy - 15.0), &t.title, theme::semibold(14.5), theme::text(), text_w);
         text_at(ui, pos2(text_x, cy + 3.0), &t.artist_line(), theme::regular(12.5), theme::text_dim(), text_w);
+    } else {
+        // No song yet: say so where the song would be, instead of an empty
+        // half-bar with only transport buttons floating at the right.
+        ui.painter().rect_filled(art, theme::thumb_radius() + 1.0, theme::glass(0.08));
+        icon_at(ui, art.center(), icon::MUSIC, 20.0, theme::text_faint());
+        text_at(ui, pos2(text_x, cy - 15.0), crate::tr!("player-nothing-playing"), theme::semibold(14.5), theme::text_dim(), text_w);
+        text_at(ui, pos2(text_x, cy + 3.0), crate::tr!("player-nothing-playing-hint"), theme::regular(12.5), theme::text_faint(), text_w);
     }
     let button = |ui: &mut Ui, r: Rect, glyph: char, name: &str| -> bool {
         let resp = ui.interact(r, ui.scope_id().with(("phone-bar", name)), Sense::click());

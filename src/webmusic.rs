@@ -141,6 +141,10 @@ impl Session {
 
     /// `None` when signed out. A session saved by an older version is carried over.
     pub fn load(data_dir: &Path) -> Option<Self> {
+        // One line that tells the next sign-out report apart: no file means
+        // the data folder was wiped (reinstall/update gone wrong); a file
+        // that then fails to load means decrypt/parse trouble.
+        log::info!("session load: stored session file present: {}", crate::vault::present(VAULT, data_dir));
         if let Some(mut s) = crate::vault::get(VAULT, data_dir).and_then(|b| serde_json::from_slice::<Self>(&b).ok()) {
             if s.add_cache_id() {
                 s.save(data_dir);

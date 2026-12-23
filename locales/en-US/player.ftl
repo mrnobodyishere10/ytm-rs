@@ -55,6 +55,7 @@ player-lyrics-earlier = Lyrics earlier (−0.1 s)
 player-timing-reset = This song's lyrics timing. Double-click to reset.
 player-translation-language = Translation · { $language }
 player-nothing-playing = Nothing playing
+player-nothing-playing-hint = Pick a song to start listening
 player-full-window = Full window
 player-more = More
 player-less = Less

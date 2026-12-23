@@ -186,7 +186,7 @@ mod file {
     }
 
     /// No store here: the secret is a file named after its key, in the data folder.
-    fn path(key: &str, dir: &Path) -> PathBuf {
+    pub fn path(key: &str, dir: &Path) -> PathBuf {
         let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         dir.join(format!("{safe}.secret"))
     }
@@ -309,6 +309,12 @@ pub fn get(name: &str, data_dir: &Path) -> Option<Vec<u8>> {
         log::warn!("couldn't read {name} from the credential store: {e:#}");
         None
     })
+}
+
+/// Whether a secret file is there at all, readable or not: tells a wiped
+/// data folder (reinstall) apart from a secret that failed to decrypt.
+pub fn present(name: &str, data_dir: &Path) -> bool {
+    file::path(&key(name, data_dir), data_dir).exists()
 }
 
 pub fn set(name: &str, data_dir: &Path, secret: &[u8]) -> anyhow::Result<()> {
