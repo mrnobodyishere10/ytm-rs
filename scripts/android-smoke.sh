@@ -26,9 +26,22 @@ read -r W H <<< "$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x\([0-9]*\)/\1 \2
 [ -n "${W:-}" ] || fail "could not read screen size"
 echo "screen ${W}x${H}"
 
-# Tap Search in the bottom navigation (second of five items, near the
-# bottom edge but clear of the gesture bar): the palette opens over Home.
-adb shell input tap $((W * 3 / 10)) $((H - H / 18))
+# Tap Search in the bottom navigation (second of five items): the palette
+# opens over Home. The tap point is derived from the layout the app logged,
+# not from the raw screen: the canvas ends above the bottom safe-area inset,
+# whose height varies with the navigation mode (gesture bar vs buttons), and
+# the 64 pt navigation bar sits at the canvas's bottom edge. A fixed offset
+# from the screen bottom lands under the canvas when the inset is tall.
+INSET_B=$(grep "safe-area insets" smoke-shots/logcat.txt | tail -1 \
+  | sed -n 's/.* b=\([0-9]*\).*/\1/p')
+PPP=$(grep "android layout:" smoke-shots/logcat.txt | tail -1 \
+  | sed -n 's/.*ppp \([0-9.]*\).*/\1/p')
+[ -n "${INSET_B:-}" ] && [ -n "${PPP:-}" ] \
+  || fail "could not read insets/ppp from the layout log"
+TAP_Y=$(awk -v h="$H" -v b="$INSET_B" -v p="$PPP" \
+  'BEGIN { printf "%d", h - b - 32 * p }')
+echo "tap Search at $((W * 3 / 10)),$TAP_Y (inset_b=$INSET_B ppp=$PPP)"
+adb shell input tap $((W * 3 / 10)) "$TAP_Y"
 sleep 4
 adb exec-out screencap -p > smoke-shots/02-palette.png
 cmp -s smoke-shots/01-home.png smoke-shots/02-palette.png \
