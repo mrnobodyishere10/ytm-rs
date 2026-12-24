@@ -447,6 +447,17 @@ mod imp {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     }
+
+    /// This build's versionCode (the CI run number in the android-<n> tags).
+    pub fn app_version_code() -> i32 {
+        call_int("appVersionCode", "()I", &[]).unwrap_or(0)
+    }
+
+    /// Hand a downloaded update APK to the system installer.
+    pub fn install_apk(path: &std::path::Path) -> bool {
+        let path = path.to_string_lossy();
+        call_bool("installApk", "(Ljava/lang/String;)Z", &[Arg::Str(&path)])
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -541,6 +552,12 @@ mod imp {
     }
     pub fn cache_dir() -> Option<PathBuf> {
         None
+    }
+    pub fn app_version_code() -> i32 {
+        0
+    }
+    pub fn install_apk(_path: &std::path::Path) -> bool {
+        false
     }
 }
 
