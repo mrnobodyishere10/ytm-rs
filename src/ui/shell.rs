@@ -1092,7 +1092,8 @@ pub fn bottom_nav(app: &mut App, ui: &mut Ui, live: bool) {
         (icon::SETTINGS, crate::tr!("settings-title"), app.settings_open),
     ];
     let w = area.width() / items.len() as f32;
-    let selected_at = |i: usize, selected: bool| if app.palette.is_open() { i == 1 } else if app.settings_open { i == 4 } else { selected };
+    let (palette_open, settings_open) = (app.palette.is_open(), app.settings_open);
+    let selected_at = |i: usize, selected: bool| if palette_open { i == 1 } else if settings_open { i == 4 } else { selected };
     // The selected pill travels to its item instead of teleporting (Open UI:
     // YouTube Music's tab switch keeps anchors fixed while the indicator
     // transitions). The label and icon commit at once; the pill catches up,
