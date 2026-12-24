@@ -1134,9 +1134,168 @@ fn client() -> anyhow::Result<reqwest::Client> {
     Ok(crate::proxy::apply(reqwest::Client::builder()).user_agent(concat!("Aeri/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(10)).read_timeout(std::time::Duration::from_secs(30)).build()?)
 }
 
+
+// ---- Android in-app updates -------------------------------------------------
+//
+// The Android build is published by the fork's CI as a prerelease tagged
+// `android-<run>-<sha>` with `ytm-rs-android.apk` attached, and the APK's
+// versionCode is that same run number. So an update check is: read the fork's
+// releases, take the highest android build, and compare it with this build's
+// versionCode. Downloading verifies the SHA-256 GitHub's API gives for the
+// asset (as the desktop updater does), then the system installer takes over;
+// Android itself asks the listener to allow installs from this app.
+
+const ANDROID_RELEASES: &str = "https://api.github.com/repos/mrnobodyishere10/ytm-rs/releases?per_page=30";
+pub const ANDROID_RELEASES_PAGE: &str = "https://github.com/mrnobodyishere10/ytm-rs/releases";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AndroidState {
+    Idle,
+    Checking,
+    /// This build is the newest published one.
+    UpToDate { build: i32 },
+    Available { build: i32, url: String, size: u64, sha256: Option<String> },
+    Downloading { build: i32, percent: u8 },
+    /// Downloaded and verified; ready for the system installer.
+    Ready { build: i32, apk: PathBuf },
+    Failed(String),
+}
+
+static ANDROID_STATE: Mutex<AndroidState> = Mutex::new(AndroidState::Idle);
+
+pub fn android_state() -> AndroidState {
+    ANDROID_STATE.lock().unwrap().clone()
+}
+
+fn set_android_state(s: AndroidState) {
+    *ANDROID_STATE.lock().unwrap() = s;
+}
+
+/// The build number in an `android-<run>-<sha>` tag, if it is one.
+fn android_build_of(tag: &str) -> Option<i32> {
+    tag.strip_prefix("android-")?.split('-').next()?.parse().ok()
+}
+
+/// The newest Android release in the feed that is newer than `current`:
+/// (build, apk url, size, sha256). Drafts and releases without the APK
+/// (still publishing) are skipped; desktop releases are ignored.
+fn pick_android_release(feed: &serde_json::Value, current: i32) -> Option<(i32, String, u64, Option<String>)> {
+    let list = feed.as_array()?;
+    let mut best: Option<(i32, String, u64, Option<String>)> = None;
+    for release in list {
+        if release["draft"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let Some(build) = release["tag_name"].as_str().and_then(android_build_of) else { continue };
+        if build <= current || best.as_ref().is_some_and(|(b, ..)| build <= *b) {
+            continue;
+        }
+        let Some(asset) = release["assets"].as_array().and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("ytm-rs-android.apk"))) else { continue };
+        let Some(url) = asset["browser_download_url"].as_str() else { continue };
+        best = Some((build, url.to_owned(), asset["size"].as_u64().unwrap_or(0), asset_sha256(asset)));
+    }
+    best
+}
+
+/// Check the fork's releases for a newer Android build, in the background.
+pub fn android_check() {
+    if matches!(android_state(), AndroidState::Checking | AndroidState::Downloading { .. }) {
+        return;
+    }
+    set_android_state(AndroidState::Checking);
+    std::thread::spawn(move || {
+        let fetch = async {
+            let http = client()?;
+            let feed: serde_json::Value = github_api(&http, ANDROID_RELEASES).await?.json().await?;
+            anyhow::Ok(feed)
+        };
+        let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from).and_then(|rt| rt.block_on(fetch));
+        let current = crate::android_bridge::app_version_code();
+        match result {
+            Ok(feed) => match pick_android_release(&feed, current) {
+                Some((build, url, size, sha256)) => {
+                    log::info!("update: android build {build} is out (this is {current})");
+                    set_android_state(AndroidState::Available { build, url, size, sha256 });
+                }
+                None => set_android_state(AndroidState::UpToDate { build: current }),
+            },
+            Err(e) => {
+                log::warn!("update: android check failed: {e:#}");
+                set_android_state(AndroidState::Failed(format!("{e:#}")));
+            }
+        }
+    });
+}
+
+/// Download the available build's APK into the cache (verified against the
+/// SHA-256 from GitHub's API), in the background.
+pub fn android_download() {
+    let AndroidState::Available { build, url, size, sha256 } = android_state() else { return };
+    let Some(dir) = crate::android_bridge::cache_dir().map(|d| d.join("updates")) else {
+        set_android_state(AndroidState::Failed("no cache folder".to_owned()));
+        return;
+    };
+    set_android_state(AndroidState::Downloading { build, percent: 0 });
+    std::thread::spawn(move || {
+        let fetch = async {
+            let http = client()?;
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(format!("ytm-rs-android-{build}.apk"));
+            // A verified download kept from an earlier attempt is reused.
+            let kept = size > 0 && std::fs::metadata(&path).map(|m| m.len()).ok() == Some(size) && sha256.as_ref().is_none_or(|sum| file_sha256(&path).ok().as_ref() == Some(sum));
+            if !kept {
+                let mut resp = http.get(&url).send().await?.error_for_status()?;
+                let part = path.with_extension("part");
+                let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
+                let (mut got, mut shown) = (0u64, 0u8);
+                while let Some(chunk) = resp.chunk().await? {
+                    std::io::Write::write_all(&mut file, &chunk)?;
+                    got += chunk.len() as u64;
+                    let percent = (got * 100).checked_div(size).map_or(0, |p| p.min(100) as u8);
+                    if percent != shown {
+                        shown = percent;
+                        set_android_state(AndroidState::Downloading { build, percent });
+                    }
+                }
+                std::io::Write::flush(&mut file)?;
+                drop(file);
+                if size > 0 && got != size {
+                    let _ = std::fs::remove_file(&part);
+                    anyhow::bail!("download incomplete ({got} of {size} bytes)");
+                }
+                std::fs::rename(&part, &path)?;
+            }
+            if let Some(sum) = &sha256 {
+                let got = file_sha256(&path)?;
+                if got != *sum {
+                    let _ = std::fs::remove_file(&path);
+                    anyhow::bail!("the download's SHA-256 is {got}, not {sum}");
+                }
+            }
+            // Older builds' APKs are no longer needed.
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.path() != path {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            anyhow::Ok(path)
+        };
+        let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from).and_then(|rt| rt.block_on(fetch));
+        match result {
+            Ok(apk) => set_android_state(AndroidState::Ready { build, apk }),
+            Err(e) => {
+                log::warn!("update: android download failed: {e:#}");
+                set_android_state(AndroidState::Failed(format!("{e:#}")));
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ASSET_APPS, Kind, asset_name, asset_sha256, deb_version, file_sha256, find_asset, in_flatpak, launch_nightly, newer, pacman_package, pick_release, rate_limit_wait, rpm_package, wanted};
+    use super::{ASSET_APPS, Kind, android_build_of, pick_android_release, asset_name, asset_sha256, deb_version, file_sha256, find_asset, in_flatpak, launch_nightly, newer, pacman_package, pick_release, rate_limit_wait, rpm_package, wanted};
     use reqwest::{StatusCode, header::HeaderMap};
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
@@ -1509,4 +1668,23 @@ name=io.github.grapedjuice.ytm-rs
             assert_eq!(update(&later, "0.4.0-nightly.20261126", true).as_deref(), Some("v0.4.2-nightly.20261210"));
         }
     }
+    #[test]
+    fn the_newest_android_build_wins() {
+        assert_eq!(android_build_of("android-41-7084193"), Some(41));
+        assert_eq!(android_build_of("v0.5.0"), None);
+        assert_eq!(android_build_of("android-latest"), None);
+        let apk = |n: u64| json!([{ "name": "ytm-rs-android.apk", "browser_download_url": format!("https://example.invalid/{n}.apk"), "size": n, "digest": "sha256:AB" }]);
+        let feed = json!([
+            { "tag_name": "v0.5.0", "draft": false, "assets": apk(9) },
+            { "tag_name": "android-43-aaaaaaa", "draft": true, "assets": apk(43) },
+            { "tag_name": "android-42-bbbbbbb", "draft": false, "assets": [] },
+            { "tag_name": "android-41-7084193", "draft": false, "assets": apk(41) },
+            { "tag_name": "android-40-ccccccc", "draft": false, "assets": apk(40) },
+        ]);
+        // Newer than 40: build 41 (42 has no APK yet, 43 is a draft).
+        assert_eq!(pick_android_release(&feed, 40), Some((41, "https://example.invalid/41.apk".to_owned(), 41, Some("ab".to_owned()))));
+        // Already on 41: nothing to install.
+        assert_eq!(pick_android_release(&feed, 41), None);
+    }
+
 }

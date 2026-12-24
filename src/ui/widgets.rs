@@ -767,7 +767,10 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     let chips = &crate::preset::active().app.chip_look;
     let weight = if selected { chips.selected_weight.unwrap_or(chips.weight) } else { chips.weight };
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::weighted(weight, 13.5), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), chips.height), Sense::click());
+    // On a phone the chip's target is a finger's 48 pt even when the theme's pill is
+    // slimmer: the pill paints centred in the taller target (see below).
+    let target_h = if super::shell::phone_nav(ui.ctx()) { chips.height.max(48.0) } else { chips.height };
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), target_h), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
@@ -793,6 +796,8 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     let off_fill = theme::glass(chips.fill.unwrap_or(rest) + chips.hover.unwrap_or(more) * h);
     let fill = theme::lerp_color(off_fill, on_fill, s);
     let press = crate::preset::active().app.controls.press_chips;
+    // The painted pill keeps the theme's height inside a taller phone target.
+    let rect = Rect::from_center_size(rect.center(), vec2(rect.width(), chips.height.min(rect.height())));
     let rect = if press < 1.0 && resp.is_pointer_button_down_on() { Rect::from_center_size(rect.center(), rect.size() * press) } else { rect };
     let rect = rect.translate(vec2(0.0, -chips.hover_lift * h));
     // In a segmented row the inner corners are small, the row's ends round by the gap's side.
@@ -865,6 +870,11 @@ fn steady_url_for(ctx: &egui::Context, base: &str, px: u32, wide: bool) -> Strin
     }
 }
 
+/// The note on a cover's empty panel when there is no cover to draw.
+pub fn cover_note(ui: &Ui, rect: Rect) {
+    icon_at(ui, rect.center(), icon::MUSIC, rect.width().min(rect.height()) * 0.3, theme::text_faint());
+}
+
 /// Paint a cover image (square-cropped, CDN-resized) with a placeholder underneath.
 pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32) {
     cover_shown(ui, rect, thumbs, radius, zoom);
@@ -877,7 +887,10 @@ pub fn paint_preview_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], side: f32, rad
     use std::f32::consts::FRAC_PI_2;
     let ppp = ui.ctx().pixels_per_point();
     let px = fetch_px((side * ppp) as u32);
-    let Some(thumb) = pick_thumb(thumbs, px.min(544)) else { return };
+    let Some(thumb) = pick_thumb(thumbs, px.min(544)) else {
+        paint_cover_px(ui, rect, thumbs, radius, 1.0, px);
+        return;
+    };
     let url = steady_url(ui.ctx(), &thumb.url, px);
     let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
         paint_cover_px(ui, rect, thumbs, radius, 1.0, px);
@@ -1043,6 +1056,10 @@ fn file_cover(ui: &Ui, t: &Track, px: u32) -> Option<(egui::load::SizedTexture, 
 /// [`file_cover`] where the song's own cover is drawn from `url`, `px` across: for the
 /// covers that pick theirs another way. `None` for a song that has none to fetch.
 pub fn file_cover_for(ui: &Ui, t: &Track, url: Option<&str>, px: u32) -> Option<(egui::load::SizedTexture, Rect)> {
+    // Covers hidden: a downloaded song's file cover is a cover too, so it goes the same way.
+    if crate::covers::hidden() {
+        return None;
+    }
     let ctx = ui.ctx();
     let failed = match url {
         Some(url) => {
@@ -1103,7 +1120,7 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
     let px = fetch_px(px);
     ui.painter().rect_filled(rect, radius, theme::glass_panel(0.07));
     let Some(t) = pick_thumb(thumbs, px.min(544)) else {
-        icon_at(ui, rect.center(), icon::MUSIC, rect.width().min(rect.height()) * 0.3, theme::text_faint());
+        cover_note(ui, rect);
         return false;
     };
     let zoom_uv = |mut uv: Rect| {
@@ -1145,7 +1162,12 @@ pub fn paint_cover_corners(ui: &Ui, rect: Rect, song: &Track, corners: CornerRad
         egui::Image::from_texture(texture).uv(uv).corner_radius(corners).paint_at(ui, rect);
         return true;
     }
-    let Some(t) = pick_thumb(&song.thumbs, px.min(544)) else { return false };
+    let Some(t) = pick_thumb(&song.thumbs, px.min(544)) else {
+        if crate::covers::hidden() {
+            cover_note(ui, rect);
+        }
+        return false;
+    };
     let url = steady_url(ui.ctx(), &t.url, px);
     if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
         egui::Image::from_texture(texture).uv(t.square_uv()).corner_radius(corners).paint_at(ui, rect);
@@ -1202,7 +1224,12 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, song: &Track, angle: f32, tint:
     let (texture, uv) = if let Some(file) = file_cover(ui, song, px) {
         file
     } else {
-        let Some(t) = pick_thumb(&song.thumbs, px.min(544)) else { return false };
+        let Some(t) = pick_thumb(&song.thumbs, px.min(544)) else {
+            if crate::covers::hidden() {
+                cover_note(ui, Rect::from_center_size(center, Vec2::splat(r * 2.0)));
+            }
+            return false;
+        };
         let url = steady_url(ui.ctx(), &t.url, px);
         // While it loads, the loader wakes the UI once it's ready.
         let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), Vec2::splat(r * 2.0)) else { return false };
@@ -1508,6 +1535,17 @@ pub fn more_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> Respon
     response
 }
 
+/// Paints a menu's look (frost, fill, edge and shadow) on `rect`, for a small popup that
+/// opens on hover and so can't be a [`menu_popup`]. `opacity` is what `ui` fades in by.
+pub(super) fn menu_panel(ui: &Ui, rect: Rect, radius: f32, opacity: f32) {
+    if let Some(look) = crate::preset::active().app.glass.menu {
+        crate::shader::frost(ui.painter(), rect, crate::shader::Frost { look, radius, opacity, fade: 0.0 });
+    }
+    let frame = theme::menu_frame(ui.style()).inner_margin(0).corner_radius(radius);
+    // egui paints a frame's edge around what it's given.
+    ui.painter().add(frame.paint(rect.shrink(frame.stroke.width)));
+}
+
 /// Frosts behind an open popup and lets it pop in, as the theme has it.
 fn popup_extras(ctx: &egui::Context, id: egui::Id, open: bool) {
     let opened = id.with("opened");
@@ -1750,7 +1788,37 @@ pub enum PlaylistRemove {
 
 /// Whether the song `id` is hidden from its menu (Hide song): the queue skips it.
 pub fn song_hidden(ctx: &egui::Context, id: &str) -> bool {
-    ctx.data(|d| d.get_temp::<std::sync::Arc<std::collections::HashSet<String>>>(egui::Id::unique("hidden-tracks"))).is_some_and(|h| h.contains(id))
+    hidden(ctx).is_some_and(|h| h.song(id))
+}
+
+/// Whether the artist `id` is hidden (Hide artist): the queue skips their songs.
+pub fn artist_hidden(ctx: &egui::Context, id: &str) -> bool {
+    hidden(ctx).is_some_and(|h| h.artist(id))
+}
+
+fn hidden(ctx: &egui::Context) -> Option<std::sync::Arc<super::hidden::Hidden>> {
+    ctx.data(|d| d.get_temp(egui::Id::unique("hidden-tracks")))
+}
+
+/// The name of the playlist Ctrl+click on a song's Add to playlist adds to, for its menus.
+pub(super) fn set_quick_add(ctx: &egui::Context, playlist: Option<String>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("quick-add"), playlist));
+}
+
+/// A song menu's Add to playlist, `resp`, `picked` or not: it asks which, and Ctrl+click
+/// (Cmd on macOS) adds to the playlist picked last, which its tooltip names.
+fn add_to_playlist(ui: &Ui, resp: Response, picked: bool, t: &Track, acts: &mut Vec<Action>) {
+    let quick = ui.ctx().data(|d| d.get_temp::<Option<String>>(egui::Id::unique("quick-add"))).flatten();
+    if picked {
+        acts.push(match quick.is_some() && ui.input(|i| i.modifiers.command) {
+            true => Action::QuickAddToPlaylist(t.clone()),
+            false => Action::AddToPlaylist(vec![t.clone()]),
+        });
+    }
+    if let Some(playlist) = quick {
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        resp.on_hover_text(crate::tr!("ui-quick-add-hint", key = key, playlist = playlist));
+    }
 }
 
 /// `remove`: the song's row in your own playlist, when the song can come out. `queued`:
@@ -1770,11 +1838,18 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     }
     let hidden = song_hidden(ui.ctx(), &t.id);
     if menu_action(ui, Some(if hidden { icon::LIST_PLUS } else { icon::LIST_MINUS }), if hidden { crate::tr!("ui-unhide-song") } else { crate::tr!("ui-hide-song") }) {
-        acts.push(Action::Hide(t.id.clone(), !hidden));
+        acts.push(Action::Hide(t.clone(), !hidden));
     }
-    if menu_action(ui, Some(icon::LIST_PLUS), crate::tr!("ui-add-playlist")) {
-        acts.push(Action::AddToPlaylist(vec![t.clone()]));
+    // The artist Go to artist opens, or the one the song is hidden by.
+    let artists = || t.artists.iter().filter_map(|a| Some((a.id.as_deref()?, a.name.as_str())));
+    if let Some((id, name)) = artists().find(|(id, _)| artist_hidden(ui.ctx(), id)).or_else(|| artists().next()) {
+        let hidden = artist_hidden(ui.ctx(), id);
+        if menu_action(ui, Some(if hidden { icon::LIST_PLUS } else { icon::LIST_MINUS }), if hidden { crate::tr!("ui-unhide-artist") } else { crate::tr!("ui-hide-artist") }) {
+            acts.push(Action::HideArtist { ids: vec![id.to_owned()], name: name.to_owned(), hide: !hidden });
+        }
     }
+    let (resp, picked) = menu_row_at(ui, Some(icon::LIST_PLUS), crate::tr!("ui-add-playlist"), false, None, false);
+    add_to_playlist(ui, resp, picked, t, acts);
     if let Some(remove) = remove
         && menu_action(ui, Some(icon::LIST_MINUS), crate::tr!("ui-remove-playlist"))
     {
@@ -1859,28 +1934,28 @@ pub fn song_action_icons(ui: &mut Ui, t: &Track, liked: bool, acts: &mut Vec<Act
         let icon = |ui: &mut Ui, glyph: char, label: &str| {
             let (r, resp, color) = cell(ui, label);
             icon_at(ui, r.center(), glyph, 16.0, color);
-            if resp.clicked() {
+            let picked = resp.clicked();
+            if picked {
                 ui.close();
             }
-            resp.clicked()
+            (resp, picked)
         };
-        if icon(ui, icon::THUMBS_DOWN, crate::tr!("ui-dislike-song")) {
+        if icon(ui, icon::THUMBS_DOWN, crate::tr!("ui-dislike-song")).1 {
             acts.push(Action::Dislike(t.clone()));
         }
-        if icon(ui, icon::LIST_PLUS, crate::tr!("ui-add-playlist")) {
-            acts.push(Action::AddToPlaylist(vec![t.clone()]));
-        }
-        if icon(ui, icon::LINK, crate::tr!("ui-copy-link")) {
+        let (resp, picked) = icon(ui, icon::LIST_PLUS, crate::tr!("ui-add-playlist"));
+        add_to_playlist(ui, resp, picked, t, acts);
+        if icon(ui, icon::LINK, crate::tr!("ui-copy-link")).1 {
             acts.push(Action::Share(Target::Song(t.clone())));
         }
         match crate::downloads::file_for(t) {
             Some(path) => {
-                if icon(ui, icon::FOLDER_OPEN, crate::tr!("widget-show-in-folder")) {
+                if icon(ui, icon::FOLDER_OPEN, crate::tr!("widget-show-in-folder")).1 {
                     crate::downloads::show_file(&path);
                 }
             }
             None => {
-                if icon(ui, icon::DOWNLOAD, crate::tr!("settings-download")) {
+                if icon(ui, icon::DOWNLOAD, crate::tr!("settings-download")).1 {
                     acts.push(Action::Download(t.clone()));
                 }
             }
@@ -2802,12 +2877,22 @@ pub fn shelf_header_buttons(ui: &mut Ui, title: &str, strap: Option<&str>, strap
     let mut res = (false, false);
     let mut clicked = None;
     let look = &crate::preset::active().app;
-    ui.add_space(26.0);
+    // A phone swipes its shelves: the ‹ › arrows are desktop furniture there, and
+    // their 68 pt comes straight out of the title's room. Tighter rhythm and a
+    // smaller heading too — phone density, not a shrunk desktop page.
+    let phone = super::shell::phone_nav(ui.ctx());
+    // With nowhere to scroll, the arrows leave the edge to the buttons.
+    let arrows = if phone { None } else { arrows.filter(|&(left, right)| left || right || buttons.is_empty()) };
+    ui.add_space(if phone { 18.0 } else { 26.0 });
     ui.horizontal(|ui| {
         if let Some(url) = strap_thumb {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 20.0, theme::glass(0.1));
-            paint_remote(ui, url, r, 20.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if crate::covers::hidden() {
+                cover_note(ui, r);
+            } else {
+                paint_remote(ui, url, r, 20.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
             ui.add_space(4.0);
         }
         // The buttons' room is kept free, so a long title wraps before it: 34 per icon
@@ -2815,7 +2900,8 @@ pub fn shelf_header_buttons(ui: &mut Ui, title: &str, strap: Option<&str>, strap
         let icons = 2 * usize::from(arrows.is_some()) + usize::from(hide.is_some());
         let mut room = icons as f32 * (34.0 + ui.spacing().item_spacing.x);
         room += buttons.iter().map(|b| pill_width(ui, b.label, b.glyph) + ui.spacing().item_spacing.x).sum::<f32>();
-        let heading = egui::RichText::new(title).font(theme::weighted(look.heading_weight, look.heading_px)).extra_letter_spacing(look.heading_tracking_em * look.heading_px).color(theme::text());
+        let heading_px = if phone { look.heading_px.min(20.0) } else { look.heading_px };
+        let heading = egui::RichText::new(title).font(theme::weighted(look.heading_weight, heading_px)).extra_letter_spacing(look.heading_tracking_em * heading_px).color(theme::text());
         let icon_only = buttons.iter().any(|b| b.glyph.is_some())
             && egui::WidgetText::from(heading.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x > ui.available_width() - room;
         if icon_only {
@@ -2870,7 +2956,7 @@ pub fn shelf_header_buttons(ui: &mut Ui, title: &str, strap: Option<&str>, strap
             });
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(if phone { 10.0 } else { 12.0 });
     (res, clicked)
 }
 
@@ -4083,10 +4169,15 @@ mod shelf_header_tests {
     /// `buttons` in the heading of a page `width` wide: which was clicked,
     /// where each is, and where the cards start.
     fn header(ctx: &egui::Context, width: f32, buttons: &[HeaderButton], events: Vec<Event>) -> (Option<usize>, Vec<Rect>, f32) {
+        header_scrolling(ctx, width, (false, true), buttons, events)
+    }
+
+    /// [`header`], its shelf scrolling left and right as `arrows` say.
+    fn header_scrolling(ctx: &egui::Context, width: f32, arrows: (bool, bool), buttons: &[HeaderButton], events: Vec<Event>) -> (Option<usize>, Vec<Rect>, f32) {
         let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0))), events, ..Default::default() };
         let (mut clicked, mut below) = (None, 0.0);
         let mut out = ctx.run_ui(raw, |ui| {
-            clicked = shelf_header_buttons(ui, "From your library", None, None, Some((false, true)), buttons, None).1;
+            clicked = shelf_header_buttons(ui, "From your library", None, None, Some(arrows), buttons, None).1;
             below = ui.cursor().top();
         });
         out.textures_delta.clear();
@@ -4120,6 +4211,19 @@ mod shelf_header_tests {
         let narrow = header(&ctx, 440.0, &buttons, vec![]).1;
         assert!(narrow[0].width() < wide[0].width() && narrow[1].width() < wide[1].width(), "{narrow:?}");
         assert_eq!(narrow[2].width(), wide[2].width());
+    }
+
+    #[test]
+    fn a_shelf_with_nowhere_to_scroll_has_its_button_at_the_edge() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let buttons = [HeaderButton::new("Show all")];
+        let right = |arrows| header_scrolling(&ctx, 900.0, arrows, &buttons, vec![]).1[0].right();
+        let edge = right((false, false));
+        assert!((899.0..=900.0).contains(&edge), "{edge}");
+        // Left of the arrows, once there are any.
+        assert!(right((false, true)) < edge - 60.0);
+        assert_eq!(right((true, false)), right((false, true)));
     }
 }
 
@@ -4183,6 +4287,200 @@ mod menu_width_tests {
     fn a_menu_whose_rows_fit_keeps_its_width() {
         for (_, rows, _) in open_menu(&["Play next", "Add to queue"]) {
             assert_eq!(rows, 190.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_look_tests {
+    use egui::{CentralPanel, Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, epaint::RectShape, vec2};
+
+    use crate::theme;
+
+    /// egui's own ways to open a menu, which draw it in egui's plain frame rather than the
+    /// theme's. The helpers in this file (`menu_popup`, `context_popup`, `menu_submenu`…)
+    /// wrap them.
+    const RAW: [&str; 13] = [
+        ".context_menu(",
+        ".container_context_menu(",
+        "Popup::menu(",
+        "Popup::context_menu(",
+        "Popup::new(",
+        "Popup::from_response(",
+        "Popup::from_toggle_button_response(",
+        "SubMenu::new(",
+        "MenuButton::",
+        "ComboBox::",
+        ".menu_button(",
+        ".menu_image",
+        "color_edit_button",
+    ];
+
+    /// The helpers' own calls in this file, the only raw ones there may be.
+    const OWN: [&str; 4] = [
+        "egui::Popup::menu(resp).frame(theme::menu_frame(&resp.ctx.global_style()))",
+        "egui::Popup::menu(resp).open_bool(open).frame(theme::menu_frame(&resp.ctx.global_style()))",
+        "egui::Popup::context_menu(resp).frame(theme::menu_frame(&resp.ctx.global_style()))",
+        "SubMenu::new().config(config).show(ui, response, contents);",
+    ];
+
+    /// The lines of `src` that open a menu egui's way, each with what it used.
+    fn raw_menus(src: &str) -> Vec<(usize, &'static str)> {
+        src.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim_start().starts_with("//"))
+            .flat_map(|(i, line)| RAW.iter().filter(|raw| line.contains(**raw)).map(move |raw| (i + 1, *raw)))
+            .collect()
+    }
+
+    /// This file with the helpers' own calls and these tests blanked, keeping its line numbers.
+    fn without_own(src: &str) -> String {
+        let mut here = false;
+        let lines = src.lines().map(|line| {
+            here |= line == "mod menu_look_tests {";
+            let skip = here || OWN.contains(&line.trim());
+            here &= line != "}";
+            if skip { "" } else { line }
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
+    /// A menu opened egui's way shows up as a flat box beside the theme's, as the sidebar's
+    /// right-click menu did.
+    #[test]
+    fn every_menu_goes_through_the_themed_helpers() {
+        let (mut found, mut files) = (Vec::new(), 0);
+        let mut stack = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui"))];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    files += 1;
+                    let mut src = std::fs::read_to_string(&path).unwrap();
+                    if path.ends_with("ui/widgets.rs") {
+                        src = without_own(&src);
+                    }
+                    found.extend(raw_menus(&src).into_iter().map(|(line, raw)| format!("{}:{line} uses {raw}", path.display())));
+                }
+            }
+        }
+        assert!(files > 20, "only {files} files looked at");
+        assert!(found.is_empty(), "open these with widgets::menu_popup, context_popup or menu_submenu instead:\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn the_guard_sees_the_raw_calls() {
+        let hits = |src| raw_menus(src).len();
+        assert_eq!(hits("resp.context_menu(|ui| rows(ui));"), 1);
+        assert_eq!(hits("egui::Popup::menu(&resp).show(|ui| rows(ui));"), 1);
+        assert_eq!(hits("egui::ComboBox::from_label(name)"), 1);
+        assert_eq!(hits("ui.menu_button(name, |ui| rows(ui));"), 1);
+        assert_eq!(hits("widgets::menu_popup(&resp).show(|ui| rows(ui));\nwidgets::context_popup(&resp).show(|ui| rows(ui));"), 0);
+        assert_eq!(hits("egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, alpha);"), 1);
+        assert_eq!(hits("egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item)"), 0);
+        assert_eq!(hits("// not resp.context_menu(|ui| rows(ui))"), 0);
+    }
+
+    /// Every filled box in `shapes`, with those inside groups.
+    fn boxes(shape: &Shape, out: &mut Vec<RectShape>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|s| boxes(s, out)),
+            Shape::Rect(r) => out.push(r.clone()),
+            _ => {}
+        }
+    }
+
+    /// Checks that a popup is painted on the frame and shadow of `theme::menu_frame`. `show`
+    /// gets the button that a click of `click` opens it from, and returns the popup's id.
+    #[track_caller]
+    fn painted_as_menu(click: PointerButton, mut show: impl FnMut(&mut egui::Ui, &egui::Response) -> egui::Id) {
+        let ctx = egui::Context::default();
+        // Unlike the menu's own fill, so a frame that falls back to egui's is caught.
+        ctx.all_styles_mut(|s| {
+            s.visuals.window_fill = Color32::RED;
+            s.visuals.menu_corner_radius = egui::CornerRadius::same(11);
+        });
+        let mut painted = Vec::new();
+        let (mut popup, mut at) = (egui::Id::NULL, Pos2::ZERO);
+        for i in 0..6 {
+            let button = |pressed| Event::PointerButton { pos: at, button: click, pressed, modifiers: Modifiers::NONE };
+            let events = match i {
+                1 => vec![Event::PointerMoved(at), button(true)],
+                2 => vec![button(false)],
+                _ => Vec::new(),
+            };
+            // Half a second a frame: still a click, and no fade is left by the last one.
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), time: Some(f64::from(i) * 0.5), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    let button = ui.button("⋮");
+                    at = button.rect.center();
+                    popup = show(ui, &button);
+                });
+            });
+            out.textures_delta.clear();
+            painted.clear();
+            out.shapes.iter().for_each(|s| boxes(&s.shape, &mut painted));
+        }
+        let rect = ctx.memory(|m| m.area_rect(popup)).expect("it opened");
+        let frame = theme::menu_frame(&ctx.global_style());
+        let mut want = Vec::new();
+        boxes(&frame.paint(rect - frame.inner_margin - egui::epaint::MarginF32::from(frame.stroke.width)), &mut want);
+        assert_eq!(want.len(), 2, "a shadow and a frame");
+        for w in want {
+            assert!(painted.contains(&w), "no {w:?} in {painted:?}");
+        }
+    }
+
+    #[test]
+    fn menus_and_submenus_are_painted_alike() {
+        use super::{context_popup, menu_popup, menu_popup_bool, right_click_menu, show_submenu};
+        let id = egui::Popup::default_response_id;
+        painted_as_menu(PointerButton::Primary, |_, b| {
+            menu_popup(b).show(|ui| ui.label("Play next"));
+            id(b)
+        });
+        painted_as_menu(PointerButton::Primary, |_, b| {
+            menu_popup_bool(b, &mut true).show(|ui| ui.label("Play next"));
+            id(b)
+        });
+        painted_as_menu(PointerButton::Secondary, |_, b| {
+            context_popup(b).show(|ui| ui.label("Play next"));
+            id(b)
+        });
+        painted_as_menu(PointerButton::Secondary, |_, b| {
+            right_click_menu(b).show(|ui| ui.label("Play next"));
+            id(b)
+        });
+        painted_as_menu(PointerButton::Primary, |_, b| {
+            let mut sub = egui::Id::NULL;
+            menu_popup(b).show(|ui| {
+                let row = ui.button("Sleep timer");
+                sub = egui::containers::menu::SubMenu::id_from_widget_id(row.id);
+                egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(sub));
+                show_submenu(ui, &row, |ui| {
+                    ui.label("30 minutes");
+                });
+            });
+            sub
+        });
+    }
+
+    #[test]
+    fn a_hover_popup_is_painted_as_a_menu_inside_its_rect() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.visuals.window_fill = Color32::RED);
+        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), vec2(140.0, 40.0));
+        let mut out = ctx.run_ui(RawInput::default(), |ui| super::menu_panel(ui, rect, 20.0, 1.0));
+        out.textures_delta.clear();
+        let mut painted = Vec::new();
+        out.shapes.iter().for_each(|s| boxes(&s.shape, &mut painted));
+        let v = &ctx.global_style().visuals;
+        let frame = RectShape::new(rect, 20.0, theme::menu_fill(), v.window_stroke, egui::StrokeKind::Inside);
+        for want in [v.popup_shadow.as_shape(rect, 20.0), frame] {
+            assert!(painted.contains(&want), "no {want:?} in {painted:?}");
         }
     }
 }
@@ -4311,10 +4609,10 @@ mod wiki_credit_tests {
 
 #[cfg(test)]
 mod hidden_song_tests {
-    use std::collections::HashSet;
     use std::sync::Arc;
 
-    use super::song_hidden;
+    use super::super::hidden::Hidden;
+    use super::{artist_hidden, song_hidden};
 
     /// Every song menu (cards, lists, now playing) reads the same hidden songs: a hidden song's
     /// menu offers Unhide, not Hide again (which would have unhidden it).
@@ -4322,9 +4620,61 @@ mod hidden_song_tests {
     fn song_menus_know_which_songs_are_hidden() {
         let ctx = egui::Context::default();
         assert!(!song_hidden(&ctx, "a"));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("hidden-tracks"), Arc::new(HashSet::from(["a".to_owned()]))));
+        let hidden = Hidden { songs: ["a".to_owned()].into(), artists: [("UC1".to_owned(), ("X".to_owned(), "UC1".to_owned()))].into(), ..Default::default() };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("hidden-tracks"), Arc::new(hidden)));
         assert!(song_hidden(&ctx, "a"));
         assert!(!song_hidden(&ctx, "b"));
+        assert!(artist_hidden(&ctx, "UC1") && !artist_hidden(&ctx, "a"));
+    }
+}
+
+#[cfg(test)]
+mod quick_add_tests {
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Ui, vec2};
+
+    use super::{set_quick_add, song_action_icons, song_actions};
+    use crate::model::Track;
+    use crate::ui::Action;
+
+    /// Clicks what `show` draws at each of `at`: what its Add to playlist did.
+    fn click(show: impl Fn(&mut Ui, &mut Vec<Action>), playlist: Option<&str>, modifiers: Modifiers, at: impl Iterator<Item = Pos2>) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        let mut acts = Vec::new();
+        for pos in at {
+            for pressed in [None, Some(true), Some(false)] {
+                let events = match pressed {
+                    None => vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)],
+                    Some(pressed) => vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }],
+                };
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 900.0))), events, ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    set_quick_add(ui.ctx(), playlist.map(str::to_owned));
+                    show(ui, &mut acts);
+                });
+                output.textures_delta.clear();
+            }
+        }
+        acts.retain(|a| matches!(a, Action::AddToPlaylist(_) | Action::QuickAddToPlaylist(_)));
+        acts
+    }
+
+    #[test]
+    fn only_ctrl_click_with_a_playlist_to_add_to_skips_the_dialog() {
+        let t = Track { id: "t1".into(), title: "Song".into(), ..Track::default() };
+        // Clicks all over the menu; only what Add to playlist did is kept.
+        let row = |playlist, modifiers| click(|ui, acts| song_actions(ui, &t, None, false, None, None, acts), playlist, modifiers, (0..45).map(|y| Pos2::new(60.0, 4.0 + 8.0 * y as f32)));
+        let icon = |playlist, modifiers| click(|ui, acts| song_action_icons(ui, &t, false, acts), playlist, modifiers, (0..30).map(|x| Pos2::new(5.0 + 10.0 * x as f32, 20.0)));
+        for (playlist, modifiers, quick) in [
+            (Some("Chill"), Modifiers::COMMAND, true),
+            (Some("Chill"), Modifiers::NONE, false),
+            (Some("Chill"), Modifiers::SHIFT, false),
+            (None, Modifiers::COMMAND, false),
+        ] {
+            for acts in [row(playlist, modifiers), icon(playlist, modifiers)] {
+                assert!(!acts.is_empty(), "never clicked");
+                assert!(acts.iter().all(|a| matches!(a, Action::QuickAddToPlaylist(s) if s.id == "t1") == quick), "{playlist:?} {modifiers:?}");
+            }
+        }
     }
 }
 
