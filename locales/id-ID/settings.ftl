@@ -723,7 +723,6 @@ settings-sing-removed = Unduhan Nyanyi dihapus
 settings-sing-remove-failed = Tidak dapat menghapus semua unduhan Nyanyi: { $error }
 
 settings-updates-android = Build Android baru diterbitkan begitu selesai dibuat. Periksa di sini, unduh, dan pasang tanpa keluar aplikasi.
-settings-updates-android-open = Buka rilis
 settings-updates-android-build = Build { $build }
 settings-updates-android-current = Kamu memakai build Android terbaru ({ $build }).
 settings-updates-android-available = Build Android { $build } sudah keluar.

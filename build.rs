@@ -61,11 +61,29 @@ fn lastfm_key() {
 }
 
 // Embed every built-in theme (assets/themes/presets/<id>.json) as a table of id and text.
+// A retired theme's file may still be lying in the folder (a checkout that could not delete
+// it): it is not built in any more, so it is left out, by the RETIRED list in src/preset.rs.
 fn theme_presets() {
-    let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/themes/presets");
+    let root = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).to_owned();
+    let preset_rs = root.join("src/preset.rs");
+    println!("cargo:rerun-if-changed={}", preset_rs.display());
+    let retired: Vec<String> = std::fs::read_to_string(&preset_rs)
+        .ok()
+        .and_then(|src| {
+            let list = src.split("const RETIRED").nth(1)?.split("];").next()?.to_owned();
+            Some(list.split('"').skip(1).step_by(2).map(str::to_owned).collect())
+        })
+        .unwrap_or_default();
+    let dir = root.join("assets/themes/presets");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut entries: Vec<_> = std::fs::read_dir(&dir)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .filter(|p| !p.file_stem().is_some_and(|id| retired.iter().any(|r| r == &id.to_string_lossy())))
+                .collect()
+        })
         .unwrap_or_default();
     entries.sort();
     let mut out = String::from("&[\n");

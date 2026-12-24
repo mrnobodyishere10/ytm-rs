@@ -769,7 +769,6 @@ settings-sing-removed = Removed Sing's download
 settings-sing-remove-failed = Couldn't remove all of Sing's download: { $error }
 
 settings-updates-android = New Android builds are published as they are made. Check here, download, and install without leaving the app.
-settings-updates-android-open = Open releases
 settings-updates-android-build = Build { $build }
 settings-updates-android-current = You're on the latest Android build ({ $build }).
 settings-updates-android-available = Android build { $build } is out.

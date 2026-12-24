@@ -2163,6 +2163,8 @@ pub fn all() -> &'static [Preset] {
         let mut v: Vec<Preset> = FILES
             .iter()
             .filter_map(|(file, json)| match serde_json::from_str::<Preset>(json) {
+                // A retired theme is not built in, even if its file was embedded anyway.
+                Ok(p) if is_retired(&p.id) => None,
                 Ok(p) => Some(p),
                 Err(e) => {
                     log::error!("theme {file}: {e}");
