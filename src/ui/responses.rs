@@ -14,7 +14,7 @@ use crate::ytm::{HomePage, Scope};
 use crate::remote::{Cmd, RepeatMode};
 
 use super::dialogs::DownloadConfirmation;
-use super::{Action, App, Dialog, HomeState, LibTab, Page, PlayingAs, Repeat, Sleep, SongCredits, dev_var};
+use super::{Action, App, Dialog, HomeState, LibTab, ListenAgainState, Page, PlayingAs, Repeat, Sleep, SongCredits, dev_var};
 
 impl App {
     /// Events from the Android Java bridge (MediaSession buttons, audio focus,
@@ -126,6 +126,7 @@ impl App {
         let cover = self.media_cover.lock().unwrap().take();
         // The listed track's art.
         if let Some((id, file)) = cover
+            && !crate::covers::hidden()
             && self.current().is_some_and(|t| t.id == id)
             && let Some(m) = &mut self.media
         {
@@ -162,7 +163,7 @@ impl App {
                             self.park_at_start();
                         }
                         // The last song ran out: radio's next songs carry on when they come.
-                        self.ended = self.queue.at_end() && !self.buffering;
+                        self.ended = self.queue.at_end_past(&self.hiding) && !self.buffering;
                         if self.ended {
                             self.top_up();
                         }
@@ -378,6 +379,8 @@ impl App {
                     h.loading_more = None;
                 }
             }
+            // Not one asked for before another country was picked.
+            Resp::Explore(e) if e.asked != self.charts_country => {}
             Resp::Explore(e) => {
                 self.explore = Some(e);
                 self.loading = false;
@@ -464,7 +467,7 @@ impl App {
                 if round == self.suggest_round && self.search_text.trim() == query {
                     // Explicit songs stay out while those are hidden. (Episodes come only
                     // with podcasts shown: see `ytm::suggestions`.)
-                    hits.retain(|c| !matches!(&c.target, Target::Song(t) if self.hide_explicit && t.explicit));
+                    hits.retain(|c| !matches!(&c.target, Target::Song(t) if (self.hide_explicit && t.explicit) || self.hiding.by_artist(t)));
                     self.suggestions = (query, terms, hits);
                     self.suggest_sel = None;
                 }
@@ -543,6 +546,23 @@ impl App {
             Resp::History(h) => {
                 self.history = Some(h);
                 self.loading = false;
+            }
+            Resp::ListenAgain { asked, .. } if asked != self.listen_again_asked => {}
+            Resp::ListenAgain { params, page, .. } => {
+                if self.page == Page::ListenAgain(params.clone()) {
+                    self.loading = false;
+                }
+                self.listen_again = Some(ListenAgainState { params, cards: page.cards, continuation: page.continuation, used: Default::default(), loading_more: false });
+            }
+            Resp::ListenAgainMore { token, cards, continuation } => {
+                let Some(l) = self.listen_again.as_mut() else { return };
+                // An answer for a page since refreshed or left isn't this list's.
+                if l.continuation.as_deref() != Some(token.as_str()) {
+                    return;
+                }
+                l.loading_more = false;
+                l.continuation = continuation.filter(|next| !l.used.contains(next));
+                l.cards.extend(cards);
             }
             Resp::UploadDeleted(t) => {
                 self.set_uploads(t);
@@ -700,6 +720,8 @@ impl App {
                 }
             }
             Resp::Art { key, art } => {
+                // Asked for before covers were hidden.
+                let art = art.filter(|_| !crate::covers::hidden());
                 // An older request's failure doesn't take away a cover already showing.
                 let covered = self.art_key.as_deref() == Some(key.as_str()) && !self.art_uncovered;
                 if self.current_id() == Some(key.as_str()) && (art.is_some() || !covered) {
@@ -716,15 +738,16 @@ impl App {
             }
             // Smart shuffle's: only the latest one asked for, while the queue is still
             // shuffled with that song playing. Never autoplay's, which adds to the end.
-            Resp::Radio { seed, tracks, smart: true, .. } => {
+            Resp::Radio { seed, mut tracks, smart: true, .. } => {
                 if self.smart_seed.as_ref() == Some(&seed) {
                     self.smart_seed = None;
                     if self.smart_shuffle && self.current_id() == Some(seed.as_str()) {
+                        tracks.retain(|t| !self.hiding.hides(t));
                         self.queue.mix_in(tracks);
                     }
                 }
             }
-            Resp::Radio { seed, tracks, smart: false, ask } => {
+            Resp::Radio { seed, mut tracks, smart: false, ask } => {
                 // A radio asked for since (`start_radio`) replaced this one.
                 if self.radio_pending != Some(ask) {
                     return;
@@ -740,6 +763,7 @@ impl App {
                     return;
                 }
                 let had = self.queue.entries.len();
+                tracks.retain(|t| !self.hiding.hides(t));
                 self.queue.add_radio(&seed, tracks);
                 let grew = self.queue.entries.len() > had;
                 if std::mem::take(&mut self.ended) && grew {
@@ -976,9 +1000,13 @@ impl App {
             }
             Resp::AddedToPlaylist { id, video_ids, error: None, done } => {
                 self.lists.edits.confirm_add(&id, &video_ids);
-                // Done's toast told of it already.
+                // Done's toast told of it already, and a quick add's names its playlist.
                 let quiet = done && self.done_adds.answered(&id, &video_ids);
-                self.on_playlist_changed(id, PlaylistChange::Added, !quiet);
+                let quick = if done { None } else { self.quick_adds.answered(&id, &video_ids) };
+                self.on_playlist_changed(id, PlaylistChange::Added, !quiet && quick.is_none());
+                if let Some(add) = quick {
+                    self.quick_added(add);
+                }
             }
             Resp::AlreadyInPlaylist { id, tracks, done } => {
                 let video_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
@@ -998,8 +1026,14 @@ impl App {
                 }
             }
             Resp::AddedToPlaylist { id, video_ids, error: Some(e), done } => {
+                let quick = !done && self.quick_adds.answered(&id, &video_ids).is_some();
                 if done {
                     self.done_adds.answered(&id, &video_ids);
+                }
+                // A playlist saved from someone else takes no songs: not the one to add to.
+                // A quick add's took some before, so it stays, whatever went wrong this time.
+                if !quick {
+                    self.last_add_playlist.refused(&id);
                 }
                 // Ticked in the Add to playlist dialog: not after all.
                 if let Some(Dialog::PickPlaylist { tracks, ticks, .. }) = &mut self.dialog
@@ -1055,6 +1089,8 @@ impl App {
                             song
                         }
                         None => {
+                            // Still loading, it starts at the same place in the listed track.
+                            self.starting_at = super::playback::shifted(self.starting_at, -self.video_offset());
                             self.playing_as = None;
                             track
                         }
@@ -1076,7 +1112,16 @@ impl App {
                 }
             }
             Resp::MusicVideo { song, video } => {
-                self.music_videos.insert(song, video);
+                let found = video.is_some();
+                self.music_videos.insert(song.clone(), video);
+                // A remembered Video pick may have been waiting for this song's music video:
+                // it's swapped in, or fetched ahead in the next song's place.
+                if self.current_id() == Some(song.as_str()) {
+                    self.play_remembered_video();
+                } else if found && self.queue.upcoming().is_some_and(|t| t.id == song && self.video_ahead(t).is_some()) {
+                    self.sync_staged();
+                    self.prefetch_next();
+                }
             }
             Resp::PlayError { generation, msg, offer_backup_at, without_premium } => self.on_play_error(generation, msg, offer_backup_at, without_premium),
             Resp::ServerQueue(q) => self.adopt_server_queue(q),
@@ -1421,6 +1466,8 @@ impl App {
         self.undo = None;
         // So are picks of its playlists, and questions about adding to them.
         super::dialogs::forget_account(&mut self.dialog, &mut self.done_adds);
+        self.quick_adds = Default::default();
+        self.last_add_playlist = Default::default();
         self.toast_after_unlike = None;
         self.ratings.reset();
         self.related.sync_account(self.backend.api().epoch());
@@ -1443,6 +1490,7 @@ impl App {
         self.sidebar_cache = None;
         self.library = None;
         self.history = None;
+        self.listen_again = None;
         self.uploads = None;
         self.scoped.clear();
         // Whether it's subscribed is this account's (or channel's) to say.
@@ -1473,7 +1521,7 @@ impl App {
         // History, Uploads and a search's Library or Uploads tab went above: asked for again
         // with a new load, so the page waits for this account's and its failure shows.
         let scoped = matches!(&self.page, Page::Search(q) if self.scope_for(q) != Scope::Everywhere);
-        if self.page_list().is_some() || scoped || matches!(self.page, Page::Artist(_) | Page::Library(LibTab::History | LibTab::Uploads)) {
+        if self.page_list().is_some() || scoped || matches!(self.page, Page::Artist(_) | Page::Library(LibTab::History | LibTab::Uploads) | Page::ListenAgain(_)) {
             self.refresh();
         }
         self.home = None;
