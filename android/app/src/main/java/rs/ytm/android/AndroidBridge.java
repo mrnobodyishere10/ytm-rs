@@ -24,6 +24,7 @@ import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -32,6 +33,7 @@ import android.webkit.CookieManager;
 import android.webkit.WebStorage;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
 import androidx.documentfile.provider.DocumentFile;
 
 import java.io.File;
@@ -1141,5 +1143,50 @@ public final class AndroidBridge {
     public static String cacheDir() {
         Context ctx = context();
         return ctx == null ? "" : ctx.getCacheDir().getAbsolutePath();
+    }
+
+    /** This build's versionCode: the CI run number, matching the android-<n> release tags. */
+    public static int appVersionCode() {
+        Context ctx = context();
+        if (ctx == null) return 0;
+        try {
+            return (int) ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Hands a downloaded update APK to the system installer. The first time,
+     * Android asks the listener to allow installs from this app; that settings
+     * page is opened instead and the install starts on the next tap.
+     */
+    public static boolean installApk(String path) {
+        Context ctx = context();
+        if (ctx == null) return false;
+        if (!ctx.getPackageManager().canRequestPackageInstalls()) {
+            Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName()));
+            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                ctx.startActivity(settings);
+                toast("Allow installs from Aeri, then tap Install again");
+                return true;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                return false;
+            }
+        }
+        File apk = new File(path);
+        if (!apk.isFile()) return false;
+        Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".files", apk);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 }
