@@ -27,6 +27,8 @@ mod audio_cache;
 mod cache;
 mod canvas;
 #[cfg_attr(target_os = "android", allow(dead_code))]
+mod covers;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod deeplink;
 mod destination;
 mod discord;
