@@ -1150,7 +1150,11 @@ public final class AndroidBridge {
         Context ctx = context();
         if (ctx == null) return 0;
         try {
-            return (int) ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).getLongVersionCode();
+            android.content.pm.PackageInfo info =
+                    ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            return android.os.Build.VERSION.SDK_INT >= 28
+                    ? (int) info.getLongVersionCode()
+                    : info.versionCode;
         } catch (PackageManager.NameNotFoundException e) {
             return 0;
         }
