@@ -1,5 +1,6 @@
 //! Page bodies. Every page fades and slides in when navigated to.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -364,8 +365,8 @@ struct ListCtx<'a> {
     movable: bool,
     page: &'a Page,
     own: bool,
-    /// The album the rows are of: rows by just its own artists leave their artist line
-    /// out, and the rest link their credits through the album's own songs.
+    /// The album or podcast show the rows are of: rows by just its own artists (or the show)
+    /// leave their artist line out, and the rest link their credits through its own songs.
     album: Option<&'a Collection>,
 }
 
@@ -378,6 +379,12 @@ fn by_album_artists(song: &[Link], album: &[Link]) -> bool {
         _ => a.name.to_lowercase() == b.name.to_lowercase(),
     };
     !album.is_empty() && song.len() == album.len() && song.iter().all(|a| album.iter().any(|b| same(a, b)))
+}
+
+/// Who the rows on an album's or podcast show's page needn't name: the album's artists, or
+/// the show itself (the page's own `artists` are its channel).
+fn page_artists(c: &Collection) -> Cow<'_, [Link]> {
+    c.show().map_or(Cow::Borrowed(&c.artists), |show| Cow::Owned(vec![show]))
 }
 
 /// A row's artists: whether they're just the album's own (`album_artists`), and whether
@@ -405,6 +412,7 @@ fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], sho
     // Rows on show changing mid-drag (find typed into) make it another list: the drag ends.
     let (drag_list, top) = (egui::Id::unique(("list", page)).with(&shown), ui.cursor().top());
     let g = arrive::group(ui, ("list", page));
+    let own_artists = album.map(page_artists);
     widgets::visible_rows(ui, n, |ui, k| {
         let i = shown.as_ref().map_or(k, |s| s[k]);
         let t = &tracks[i];
@@ -413,7 +421,7 @@ fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], sho
         ui.push_id(&t.id, |ui| {
             // Any song can be dragged onto a playlist in the sidebar.
             row_drag::grip(ui, drag, drag_list, k, t);
-            let (album_artists, artist_col) = row_artists(&t.artists, album.map(|c| c.artists.as_slice()), rows.artist_column);
+            let (album_artists, artist_col) = row_artists(&t.artists, own_artists.as_deref(), rows.artist_column);
             let o = RowOpts {
                 selected: selecting.then(|| sel.rows.contains(&i)),
                 remove: own.then_some(widgets::PlaylistRemove::PageRow(i)),
@@ -1780,7 +1788,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 widgets::soft_shadow_placed(ui, img.translate(vec2(0.0, 14.0)), 10.0, 44.0, 0.26 * k);
             }
         }
-        paint_cover(ui, img, &c.thumbs, theme::card_radius() + 2.0, 1.0);
+        widgets::paint_list_cover(ui, img, &c.thumbs, id, theme::card_radius() + 2.0, 1.0);
         widgets::download_veil(ui, img, theme::card_radius() + 2.0, id);
         // Over the download's veil, so the pencil isn't split by it.
         if editable {
@@ -1973,7 +1981,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     // And in the custom order, not one of YouTube Music's sorts.
     let suggest = own && o.complete && !matches!(id, "LM" | "SE");
     let movable = own && o.complete && !app.lists.loading(id) && !matches!(id, "LM" | "SE") && c.sorts.iter().all(|s| !s.on || s.manual);
-    list(ui, &rows, &app.liked, tracks, !is_album, number, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable, page: &app.page, own, album: is_album.then_some(c) }, acts);
+    list(ui, &rows, &app.liked, tracks, !is_album, number, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable, page: &app.page, own, album: (is_album || c.is_show()).then_some(c) }, acts);
     if more {
         widgets::skeleton_rows(ui, now, 3);
     }
@@ -2029,7 +2037,7 @@ fn download_run(ui: &mut Ui, r: &crate::backend::DownloadRun, thumbs: &[crate::m
         p.rect_filled(img, theme::thumb_radius(), theme::glass_panel(0.07));
         widgets::icon_at(ui, img.center(), icon::DOWNLOAD, 20.0, theme::text_dim());
     } else {
-        paint_cover(ui, img, thumbs, theme::thumb_radius(), 1.0);
+        widgets::paint_list_cover(ui, img, thumbs, &r.key, theme::thumb_radius(), 1.0);
         widgets::download_veil(ui, img, theme::thumb_radius(), &r.key);
     }
     let close = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), Vec2::splat(32.0));
@@ -6051,8 +6059,19 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
             use crate::audio::tempo::{MAX_SPEED, MIN_SPEED};
             divider(ui);
             setting_row_wide(ui, tr!("settings-speed"), None, SLIDER_W, |ui| {
-                step_slider(ui, &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), Some(1.0), times, tr!("settings-speed"));
+                // An episode plays at the podcast speed, in the row below: this one stays the songs'.
+                let aside = if crate::ytm::podcasts() { app.song_sound.songs_speed_aside() } else { None };
+                step_slider(ui, aside.unwrap_or(&mut app.speed), (MIN_SPEED, MAX_SPEED, 0.05), Some(1.0), times, tr!("settings-speed"));
             });
+            if crate::ytm::podcasts() {
+                divider(ui);
+                setting_row_wide(ui, tr!("settings-podcast-speed"), Some(tr!("settings-podcast-speed-desc")), SLIDER_W, |ui| {
+                    let mut speed = app.podcast_speed();
+                    if step_slider(ui, &mut speed, (MIN_SPEED, MAX_SPEED, 0.05), Some(1.0), times, tr!("settings-podcast-speed")).changed() {
+                        app.set_podcast_speed(speed);
+                    }
+                });
+            }
             divider(ui);
             setting_row(ui, tr!("settings-keep-pitch"), Some(tr!("settings-keep-pitch-desc")), |ui| {
                 toggle(ui, &mut app.keep_pitch, tr!("settings-keep-pitch"));
@@ -6692,7 +6711,7 @@ fn installed_themes(app: &mut App, ui: &mut Ui) {
             let by = if p.creators.is_empty() { String::new() } else { tr!("extra-theme-author", name = p.creators.join(", ")) };
             let tip = if p.source.is_empty() { String::new() } else { tr!("extra-theme-source", source = p.source.as_str()) };
             let update = app.themes.updates.offered(&p.id);
-            let card = ThemeCard { name: &p.name, by: &by, tip: &tip, image: image.as_deref(), badge: update.then(|| tr!("themes-update-available")) };
+            let card = ThemeCard { name: &p.name, by: &by, tip: &tip, image: image.map(Into::into), badge: update.then(|| tr!("themes-update-available")) };
             let resp = theme_card_of(ui, card, w, app.theme_id == p.id, app.accent_color());
             if resp.clicked() {
                 picked = Some(p.id.clone());
@@ -6762,7 +6781,7 @@ fn community_themes(app: &mut App, ui: &mut Ui) {
                 let image = c.image.as_deref().and_then(crate::themes_site::image_url);
                 let downloads = tr!("themes-downloads", count = c.downloads);
                 let by = if c.owner.is_empty() { downloads } else { tr!("themes-by-and-downloads", name = c.owner.as_str(), downloads = downloads) };
-                let card = ThemeCard { name: &c.name, by: &by, tip: "", image: image.as_deref(), badge: None };
+                let card = ThemeCard { name: &c.name, by: &by, tip: "", image: image.map(Into::into), badge: None };
                 if theme_card_of(ui, card, w, app.theme_id == c.slug, app.accent_color()).clicked() {
                     wanted = Some(c.slug.clone());
                 }
@@ -6802,8 +6821,9 @@ struct ThemeCard<'a> {
     by: &'a str,
     /// Said when pointed at, if anything.
     tip: &'a str,
-    /// Its picture where themes are shared, if it has one there.
-    image: Option<&'a str>,
+    /// Its picture: the app's own for a built-in theme, else the one where themes are
+    /// shared, if it has one there.
+    image: Option<egui::ImageSource<'static>>,
     /// Said over its picture, if anything.
     badge: Option<&'a str>,
 }
@@ -6812,7 +6832,30 @@ fn theme_card(ui: &mut Ui, p: &crate::preset::Preset, w: f32, selected: bool, ac
     let by = if p.creators.is_empty() { tr!("extra-built-in").to_owned() } else { tr!("extra-theme-author", name = p.creators.join(", ")) };
     // Just where it comes from, on one small line: the card already has its name and maker.
     let tip = tr!("extra-theme-source", source = p.source.as_str());
-    theme_card_of(ui, ThemeCard { name: &p.name, by: &by, tip: &tip, image: None, badge: None }, w, selected, accent)
+    theme_card_of(ui, ThemeCard { name: &p.name, by: &by, tip: &tip, image: built_in_picture(&p.id), badge: None }, w, selected, accent)
+}
+
+/// A built-in theme's picture: the player with it on, the same song and line in each.
+///
+/// Android fork: the pictures are carried as base64 text beside the `.webp`
+/// files upstream ships, because this fork is pushed as text snapshots and a
+/// binary file cannot ride along; `include_bytes!` of a missing file would
+/// break the whole build. Decoded once, then kept for the app's lifetime.
+fn built_in_picture(id: &str) -> Option<egui::ImageSource<'static>> {
+    use base64::Engine;
+    use std::sync::OnceLock;
+    static AERI: OnceLock<Vec<u8>> = OnceLock::new();
+    static CLASSIC: OnceLock<Vec<u8>> = OnceLock::new();
+    let (uri, cell, text): (&str, &OnceLock<Vec<u8>>, &str) = match id {
+        "aeri" => ("bytes://theme/aeri.webp", &AERI, include_str!("../../assets/themes/previews/aeri.webp.b64")),
+        "classic" => ("bytes://theme/classic.webp", &CLASSIC, include_str!("../../assets/themes/previews/classic.webp.b64")),
+        _ => return None,
+    };
+    let bytes = cell.get_or_init(|| {
+        let packed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD.decode(packed).unwrap_or_default()
+    });
+    (!bytes.is_empty()).then(|| (uri, bytes.as_slice()).into())
 }
 
 fn theme_card_of(ui: &mut Ui, card: ThemeCard, w: f32, selected: bool, accent: Color32) -> egui::Response {
@@ -6839,8 +6882,8 @@ fn theme_card_of(ui: &mut Ui, card: ThemeCard, w: f32, selected: bool, accent: C
         painter.rect_filled(Rect::from_min_size(pos2(c.x - w * 0.02, y), vec2(w * len, img_h * 0.07)), 4.0, theme::with_alpha(Color32::WHITE, a));
     }
     // Over it once it's loaded, cropped to the card: until then, or without one, the abstract.
-    if let Some(url) = card.image
-        && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), img.size())
+    if let Some(image) = card.image
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(image).load_for_size(ui.ctx(), img.size())
     {
         let (have, want) = (texture.size.x / texture.size.y.max(1.0), img.width() / img.height());
         let part = if have > want { vec2(want / have, 1.0) } else { vec2(1.0, have / want.max(f32::EPSILON)) };
@@ -6876,6 +6919,17 @@ fn theme_card_of(ui: &mut Ui, card: ThemeCard, w: f32, selected: bool, accent: C
 #[cfg(test)]
 mod settings_search_tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_theme_has_its_own_picture() {
+        let mut seen = Vec::new();
+        for p in crate::preset::all() {
+            let Some(egui::ImageSource::Bytes { bytes, .. }) = built_in_picture(&p.id) else { panic!("no picture for {}", p.id) };
+            assert!(image::load_from_memory(&bytes).is_ok(), "{}", p.id);
+            assert!(!seen.contains(&bytes.to_vec()), "{}", p.id);
+            seen.push(bytes.to_vec());
+        }
+    }
 
     #[test]
     fn lyrics_language_search_ignores_accents_and_accepts_codes() {
@@ -6980,7 +7034,8 @@ mod settings_search_tests {
 
 #[cfg(test)]
 mod album_artist_tests {
-    use super::{by_album_artists, row_artists};
+    use super::{by_album_artists, page_artists, row_artists};
+    use crate::backend::Collection;
     use crate::model::Link;
 
     fn names(n: &[&str]) -> Vec<Link> {
@@ -7014,6 +7069,35 @@ mod album_artist_tests {
         assert_eq!(row_artists(&names(&["Someone"]), Some(&names(&["Various Artists"])), true), (false, false));
         assert_eq!(row_artists(&names(&["Lead", "Guest"]), None, true), (false, true));
         assert_eq!(row_artists(&names(&["Lead", "Guest"]), None, false), (false, false));
+    }
+
+    /// Every episode on a show's page is by the show, so its rows don't repeat it; the
+    /// page's own artists are the channel it's from. An album's are still its own.
+    #[test]
+    fn a_shows_rows_dont_repeat_the_show() {
+        let page = |id: &str, is_album: bool| Collection {
+            id: id.to_owned(),
+            is_album,
+            save_id: None,
+            mix: None,
+            title: "Radiolab".to_owned(),
+            subtitle: String::new(),
+            artists: names(&["WNYC Studios"]),
+            description: None,
+            thumbs: Vec::new(),
+            tracks: Vec::new(),
+            album_credit_videos: Vec::new(),
+            set_ids: Vec::new(),
+            count: None,
+            owned: false,
+            sorts: Vec::new(),
+            suggestions_token: None,
+        };
+        let episode = [Link { name: "Radiolab".to_owned(), id: Some("MPSPPL1".to_owned()) }];
+        let show = page("MPSPPL1", false);
+        assert_eq!(row_artists(&episode, Some(&page_artists(&show)), true), (true, false));
+        assert_eq!(row_artists(&names(&["Someone"]), Some(&page_artists(&show)), true), (false, false));
+        assert_eq!(*page_artists(&page("MPREb_1", true)), names(&["WNYC Studios"]));
     }
 }
 
