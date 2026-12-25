@@ -432,6 +432,16 @@ mod imp {
         media || mirrored
     }
 
+    /// Delete a download's published copies (MediaStore Music/Aeri and the
+    /// chosen-folder mirror) when the download itself is deleted.
+    pub fn unpublish_download(display_name: &str) -> bool {
+        call_bool(
+            "deletePublishedDownload",
+            "(Ljava/lang/String;)Z",
+            &[Arg::Str(display_name)],
+        )
+    }
+
     pub fn open_downloads_folder() -> bool {
         call_bool("openDownloadsFolder", "()Z", &[])
     }
@@ -542,6 +552,9 @@ mod imp {
         String::new()
     }
     pub fn publish_download(_path: &std::path::Path, _display_name: &str, _mime: &str) -> bool {
+        false
+    }
+    pub fn unpublish_download(_display_name: &str) -> bool {
         false
     }
     pub fn open_downloads_folder() -> bool {

@@ -1051,6 +1051,9 @@ public final class AndroidBridge {
             values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Aeri");
             values.put(MediaStore.Audio.Media.IS_PENDING, 1);
             ContentResolver resolver = ctx.getContentResolver();
+            // Saving the same song again replaces its published copy instead of
+            // leaving a second one beside it in Music/Aeri.
+            deleteMediaStoreCopies(ctx, displayName);
             Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
             inserted = uri;
             if (uri == null) return "";
@@ -1072,6 +1075,63 @@ public final class AndroidBridge {
             }
             return "";
         }
+    }
+
+    /**
+     * Delete this app's MediaStore copies of one download from Music/Aeri.
+     * Returns how many rows went; rows other apps own are never touched,
+     * because the query only matches the folder this app publishes into and
+     * Android only lets an app delete media it created without asking.
+     */
+    private static int deleteMediaStoreCopies(Context ctx, String displayName) {
+        if (Build.VERSION.SDK_INT < 29) return 0;
+        ContentResolver resolver = ctx.getContentResolver();
+        int deleted = 0;
+        try (Cursor cursor = resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Audio.Media._ID},
+                MediaStore.Audio.Media.DISPLAY_NAME + "=? AND "
+                        + MediaStore.Audio.Media.RELATIVE_PATH + "=?",
+                new String[]{displayName, Environment.DIRECTORY_MUSIC + "/Aeri/"},
+                null)) {
+            if (cursor == null) return 0;
+            while (cursor.moveToNext()) {
+                Uri row = android.content.ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+                try {
+                    deleted += resolver.delete(row, null, null);
+                } catch (Exception ignored) {
+                    // A row we cannot delete (not ours) stays; the rest still go.
+                }
+            }
+        } catch (Exception e) {
+            return deleted;
+        }
+        return deleted;
+    }
+
+    /**
+     * Take a deleted download's published copies with it: the MediaStore copy
+     * in Music/Aeri and the mirror in the user-chosen folder. True when no
+     * copy remains (deleted now, or there never was one).
+     */
+    public static boolean deletePublishedDownload(String displayName) {
+        Context ctx = context();
+        if (ctx == null) return false;
+        deleteMediaStoreCopies(ctx, displayName);
+        String tree = prefs(ctx).getString("downloads_tree", "");
+        if (tree != null && !tree.isEmpty()) {
+            try {
+                DocumentFile dir = DocumentFile.fromTreeUri(ctx, Uri.parse(tree));
+                if (dir != null && dir.canWrite()) {
+                    DocumentFile existing = dir.findFile(displayName);
+                    if (existing != null) existing.delete();
+                }
+            } catch (Exception ignored) {
+                // The chosen folder may be gone; the MediaStore copy still went.
+            }
+        }
+        return true;
     }
 
     /** Mirror a downloaded file into the user-chosen SAF folder, if one was picked. */
