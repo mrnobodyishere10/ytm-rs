@@ -19,6 +19,11 @@ pub(super) struct Palette {
     selected: usize,
     /// Just opened: the list starts from its top.
     fresh: bool,
+    /// The phone's keyboard was dismissed (Back spends itself on that first):
+    /// the text box gives up its focus instead of asking for the keyboard
+    /// straight back, so the next Back reaches the palette and closes it.
+    /// Tapping the box asks again.
+    keyboard_dismissed: bool,
     /// Up, Down, Enter and Esc this frame, taken before anything else sees them.
     keys: (bool, bool, bool, bool, bool),
     /// The commands run lately, most recent first: for this run of the app only.
@@ -239,6 +244,14 @@ impl Palette {
             self.query.clear();
             self.selected = 0;
             self.fresh = true;
+            self.keyboard_dismissed = false;
+        }
+    }
+
+    /// The keyboard went away while the palette is open (see the field).
+    pub(super) fn note_keyboard_dismissed(&mut self) {
+        if self.open {
+            self.keyboard_dismissed = true;
         }
     }
 
@@ -612,8 +625,17 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 .desired_width(inner.width()),
         );
         // The one text box while it's open: Ctrl+F's search box doesn't keep it. Only
-        // when it's lost, as asking breaks off typing with an IME.
-        if !edit.has_focus() {
+        // when it's lost, as asking breaks off typing with an IME. After the phone's
+        // keyboard was dismissed it stays unfocused until tapped, so Back can close
+        // the palette instead of being spent on the keyboard again and again.
+        if p.keyboard_dismissed {
+            if edit.clicked() {
+                p.keyboard_dismissed = false;
+                edit.request_focus();
+            } else if edit.has_focus() {
+                edit.surrender_focus();
+            }
+        } else if !edit.has_focus() {
             edit.request_focus();
         }
         // From the top on opening and as the query changes.

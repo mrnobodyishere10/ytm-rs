@@ -101,13 +101,15 @@ cmp -s smoke-shots/01-home.png smoke-shots/02-palette.png \
 sleep 6
 adb shell input keyevent KEYCODE_BACK
 sleep 4
+adb exec-out screencap -p > smoke-shots/03-after-first-back.png
+# Always the second Back: the first may only have dismissed the keyboard
+# (the screenshot changes, yet the palette is still open), and when the
+# first already closed the palette the second lands at the root, where one
+# Back only offers Escape. Either way the palette must be gone at the end.
+adb shell input keyevent KEYCODE_BACK
+sleep 4
 adb exec-out screencap -p > smoke-shots/03-after-back.png
-if cmp -s smoke-shots/02-palette.png smoke-shots/03-after-back.png; then
-  adb shell input keyevent KEYCODE_BACK
-  sleep 4
-  adb exec-out screencap -p > smoke-shots/03-after-back.png
-fi
-adb logcat -d | grep -E "back pressed|back handled" || true
+adb logcat -d | grep -E "back pressed|back handled|keyboard dismissed" || true
 cmp -s smoke-shots/02-palette.png smoke-shots/03-after-back.png \
   && fail "Back from idle did not close the palette"
 

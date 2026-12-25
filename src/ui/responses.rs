@@ -104,6 +104,10 @@ impl App {
                         }
                     }
                 }
+                "ime:hidden" => {
+                    log::info!("android: keyboard dismissed, palette open: {}", self.palette.is_open());
+                    self.palette.note_keyboard_dismissed();
+                }
                 "pip:enter" | "pip:exit" | "service:started" | "service:stopped" => {
                     log::info!("android: {event}");
                 }

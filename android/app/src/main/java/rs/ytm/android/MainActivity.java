@@ -20,6 +20,8 @@ import com.google.androidgamesdk.GameActivity;
  * events through {@link AndroidBridge}.
  */
 public class MainActivity extends GameActivity {
+    private boolean imeWasVisible = false;
+
     static {
         System.loadLibrary("ytm_rs");
     }
@@ -79,6 +81,16 @@ public class MainActivity extends GameActivity {
                 right = insets.getSystemWindowInsetRight();
                 bottom = insets.getSystemWindowInsetBottom();
             }
+            // The keyboard spends the first Back dismissing itself, so the
+            // activity never sees it. Tell Rust when it goes away: a text box
+            // that keeps its focus (the palette's) would otherwise ask for
+            // the keyboard straight back, and Back would never reach the app.
+            boolean imeVisible = Build.VERSION.SDK_INT >= 30
+                    && insets.isVisible(WindowInsets.Type.ime());
+            if (imeWasVisible && !imeVisible) {
+                AndroidBridge.enqueue("ime:hidden");
+            }
+            imeWasVisible = imeVisible;
             view.setPadding(left, top, right, bottom);
             android.util.Log.i("ytm-rs", "safe-area insets l=" + left + " t=" + top
                     + " r=" + right + " b=" + bottom
