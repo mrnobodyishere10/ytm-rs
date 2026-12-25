@@ -455,6 +455,11 @@ impl Collection {
         ytm::is_show(&self.id)
     }
 
+    /// The show this page is of, as an episode names it where a song names its artist.
+    pub fn show(&self) -> Option<model::Link> {
+        self.is_show().then(|| model::Link { name: self.title.clone(), id: Some(self.id.clone()) })
+    }
+
     /// The number of tracks or episodes in this collection.
     pub fn item_count(&self, count: u64) -> String {
         if self.is_show() {
@@ -2054,26 +2059,24 @@ impl Backend {
                     Resp::LyricsExtras { video_id, source, target, extras, generation }
                 }
                 Req::Art { key, url } => {
-                    let fetched = async {
-                        let Some(url) = url else { return Ok(None) };
-                        // The backdrop is a 64 px blur; fetch near that, not the 544 px art.
-                        let url = model::sized(&url, 2 * crate::art::SIZE);
-                        let bytes = self.http().get(&url).send().await?.error_for_status()?.bytes().await?;
-                        anyhow::Ok(Some(tokio::task::spawn_blocking(move || crate::art::process(&bytes)).await??))
-                    };
-                    let art = match fetched.await {
-                        Ok(art) => Ok(art),
-                        // Offline, or what came wasn't an image: a downloaded song still has
-                        // its cover, in its file.
-                        Err(e) => {
-                            let id = key.clone();
-                            async {
-                                let saved = tokio::task::spawn_blocking(move || crate::downloads::cover(&id)).await?.ok_or(e)?;
-                                anyhow::Ok(Some(tokio::task::spawn_blocking(move || crate::art::process(&saved)).await??))
-                            }
-                            .await
+                    let art = async {
+                        // Covers hidden: the one in the file stays out of the colours too.
+                        if crate::covers::hidden() {
+                            return Ok(None);
                         }
-                    };
+                        // A downloaded song's cover is in its file: no waiting on the network,
+                        // which offline can hang until it times out.
+                        let id = key.clone();
+                        let saved = tokio::task::spawn_blocking(move || crate::downloads::cover(&id)).await?;
+                        let bytes = match (saved, url) {
+                            (Some(saved), _) => saved.into(),
+                            (None, None) => return Ok(None),
+                            // The backdrop is a 64 px blur; fetch near that, not the 544 px art.
+                            (None, Some(url)) => self.http().get(model::sized(&url, 2 * crate::art::SIZE)).send().await?.error_for_status()?.bytes().await?,
+                        };
+                        anyhow::Ok(Some(tokio::task::spawn_blocking(move || crate::art::process(&bytes)).await??))
+                    }
+                    .await;
                     // Failed, it's answered all the same: without an answer the colours
                     // would stay the song before's.
                     let art = art.unwrap_or_else(|e| {
@@ -4718,12 +4721,13 @@ impl Backend {
     async fn stream_playlist(&self, id: String, load: u64, me: bool) -> anyhow::Result<Resp> {
         let (c, mut token, limit) = load_new_playlist(&self.new_playlists, &id, std::time::Duration::from_millis(500), || ytm::playlist_start(&self.api, &id, me, None)).await?;
         let mut have = c.tracks.len();
+        let show = c.show();
         let mut resp = Resp::Collection { load, c, more: token.is_some() && have < limit };
         while let Some(t) = token.take().filter(|_| have < limit) {
             let _ = self.tx.send(resp);
             self.wake();
             // Failing here, the page keeps what came.
-            let (mut tracks, mut set_ids, next) = ytm::playlist_more(&self.api, &t, me).await?;
+            let (mut tracks, mut set_ids, next) = ytm::playlist_more(&self.api, &t, me, show.as_ref()).await?;
             tracks.truncate(limit - have);
             set_ids.truncate(limit - have);
             have += tracks.len();
