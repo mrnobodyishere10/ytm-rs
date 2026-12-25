@@ -849,6 +849,21 @@ pub fn has_list_folder(id: &str) -> bool {
     st.index.iter().any(|(song, e)| e.list.as_deref() == Some(id) && !st.gone.contains(song))
 }
 
+/// A downloaded song of the album or playlist `id` whose file is here, so its cover can
+/// stand in for the list's when that can't be fetched, as offline.
+pub fn song_of_list(id: &str) -> Option<String> {
+    let st = STATE.read().unwrap();
+    list_song(&st.index, &st.gone, id).map(str::to_owned)
+}
+
+/// [`song_of_list`] from `index`: one saved in the list's folder, kept for it, or on the
+/// album. The same one each time, so the cover doesn't change from frame to frame.
+fn list_song<'a>(index: &'a HashMap<String, Entry>, gone: &HashSet<String>, id: &str) -> Option<&'a str> {
+    let on_album = |e: &Entry| e.track.as_ref().or(e.song.as_ref()).and_then(|t| t.album.as_ref()).and_then(|a| a.id.as_deref()) == Some(id);
+    let of_list = |e: &Entry| e.list.as_deref() == Some(id) || e.kept_for.iter().any(|l| l == id) || on_album(e);
+    index.iter().filter(|(song, e)| !gone.contains(*song) && of_list(e)).map(|(song, _)| song.as_str()).min()
+}
+
 /// The music videos whose song versions are downloaded, when there are any among `tracks`.
 fn song_versions<'a>(st: &'a State, tracks: &[Track]) -> HashSet<&'a str> {
     match tracks.iter().any(|t| t.music_video) {
@@ -1646,6 +1661,11 @@ fn publish_android(path: &Path) {
         std::thread::Builder::new()
             .name("publish-download".into())
             .spawn(move || {
+                // Deleted again before this ran: publishing now would resurrect
+                // a copy of a song the listener just took off disk.
+                if !path.exists() {
+                    return;
+                }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let mime = match path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
                     Some("mp3") => "audio/mpeg",
@@ -1656,6 +1676,30 @@ fn publish_android(path: &Path) {
                 };
                 if !crate::android_bridge::publish_download(&path, &name, mime) {
                     log::warn!("downloads: could not publish {} to MediaStore", path.display());
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = path;
+}
+
+/// Android: a deleted download's published copies (MediaStore `Music/Aeri`
+/// and the chosen-folder mirror) go with it, so deleting in the app does not
+/// leave the song behind in other apps. Off the caller's thread, like
+/// publishing; the file itself is already gone when this is called.
+fn unpublish_android(path: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.is_empty() {
+            return;
+        }
+        std::thread::Builder::new()
+            .name("unpublish-download".into())
+            .spawn(move || {
+                if !crate::android_bridge::unpublish_download(&name) {
+                    log::warn!("downloads: could not delete the published copy of {name}");
                 }
             })
             .ok();
@@ -1696,6 +1740,7 @@ fn delete_held(video_id: &str) -> anyhow::Result<Option<PathBuf>> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        unpublish_android(&path);
     }
     if let Some(l) = lyrics_file(video_id) {
         let _ = std::fs::remove_file(l);
@@ -2656,6 +2701,32 @@ mod tests {
 
     fn entry(path: PathBuf, list: Option<&str>) -> Entry {
         Entry { path, duration_ms: 0, loudness_db: None, stands_for: None, videos: Vec::new(), song: None, track: None, list: list.map(str::to_owned), kept_for: Vec::new() }
+    }
+
+    /// An album's or playlist's cover stands in from one of its downloaded songs: saved in
+    /// its folder, kept for it, or on the album, never one whose file is gone, and the same
+    /// one every time.
+    #[test]
+    fn a_lists_cover_comes_from_a_downloaded_song_of_it() {
+        let on_album = |album: &str| {
+            let t = Track { album: Some(crate::model::Link { name: "Album".into(), id: Some(album.into()) }), ..Default::default() };
+            Entry { track: Some(t), ..entry(PathBuf::from("x.m4a"), None) }
+        };
+        let kept = Entry { kept_for: vec!["PLkept".into()], ..entry(PathBuf::from("k.m4a"), None) };
+        let index = HashMap::from([
+            ("b_in_folder".to_owned(), entry(PathBuf::from("b.m4a"), Some("PLmix"))),
+            ("a_in_folder".to_owned(), entry(PathBuf::from("a.m4a"), Some("PLmix"))),
+            ("loose".to_owned(), entry(PathBuf::from("l.m4a"), None)),
+            ("kept".to_owned(), kept),
+            ("on_album".to_owned(), on_album("MPREb_album")),
+            ("gone_on_album".to_owned(), on_album("MPREb_gone")),
+        ]);
+        let gone = HashSet::from(["gone_on_album".to_owned()]);
+        assert_eq!(list_song(&index, &gone, "PLmix"), Some("a_in_folder"));
+        assert_eq!(list_song(&index, &gone, "PLkept"), Some("kept"));
+        assert_eq!(list_song(&index, &gone, "MPREb_album"), Some("on_album"));
+        assert_eq!(list_song(&index, &gone, "MPREb_gone"), None);
+        assert_eq!(list_song(&index, &gone, "PLother"), None);
     }
 
     #[test]
