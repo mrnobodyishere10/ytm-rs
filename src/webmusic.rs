@@ -606,17 +606,11 @@ fn feed_of(resp: &Value) -> anyhow::Result<Option<Feed>> {
     Ok(Some(Feed { url: url.to_owned(), duration_ms }))
 }
 
-/// The audio format to play, best first. Premium has 774 (Opus, ~256 kbps) and 141
-/// (AAC-LC, ~256 kbps); 251 and 140 are the ~128 kbps pair. Opus sounds better at the
-/// same bitrate, but 256 kbps of either beats 128 of the other, to play. A download
-/// takes the format it's saved in first: AAC only for an .m4a, Opus first for an .opus.
+/// The audio format to play, in the want's order (`Want::itags`): the quality tier
+/// the listener picked, Opus before AAC at a like bitrate, and a download in the
+/// format it's saved in (AAC only for an .m4a, Opus first for an .opus).
 pub fn pick_format(formats: &[Value], want: Want) -> Option<&Value> {
-    let itags: &[u64] = match want {
-        Want::Play => &[774, 141, 251, 140, 139],
-        Want::Aac => &[141, 140, 139],
-        Want::Opus => &[774, 251, 141, 140, 139],
-    };
-    itags.iter().find_map(|itag| crate::innertube::audio_format(formats, *itag))
+    want.itags().iter().find_map(|itag| crate::innertube::audio_format(formats, *itag))
 }
 
 /// Opus in WebM, the format the Opus decoder reads.
@@ -718,24 +712,36 @@ mod tests {
 
     #[test]
     fn premium_plays_opus_first_and_downloads_take_their_format() {
+        use crate::quality::Tier;
         let f = |itag: u64, mime: &str| json!({"itag": itag, "mimeType": mime});
         let (aac, opus) = ("audio/mp4; codecs=\"mp4a.40.2\"", "audio/webm; codecs=\"opus\"");
         let all = [f(140, aac), f(141, aac), f(249, opus), f(250, opus), f(251, opus), f(774, opus)];
         let picked = |formats: &[Value], w: Want| pick_format(formats, w).map(|f| (f["itag"].as_u64().unwrap(), is_opus(f)));
-        assert_eq!(picked(&all, Want::Play), Some((774, true)));
-        assert_eq!(picked(&all, Want::Aac), Some((141, false)));
-        assert_eq!(picked(&all, Want::Opus), Some((774, true)));
+        assert_eq!(picked(&all, Want::Play(Tier::Highest)), Some((774, true)));
+        assert_eq!(picked(&all, Want::Aac(Tier::Highest)), Some((141, false)));
+        assert_eq!(picked(&all, Want::Opus(Tier::Highest)), Some((774, true)));
         // An account without 774 still plays 256 kbps, as AAC; an Opus download takes 251.
-        assert_eq!(picked(&all[..5], Want::Play), Some((141, false)));
-        assert_eq!(picked(&all[..5], Want::Opus), Some((251, true)));
+        assert_eq!(picked(&all[..5], Want::Play(Tier::Highest)), Some((141, false)));
+        assert_eq!(picked(&all[..5], Want::Opus(Tier::Highest)), Some((251, true)));
         // Without either 256 kbps stream: Opus 251 to play, AAC 140 to download as .m4a.
         let standard = [f(140, aac), f(251, opus)];
-        assert_eq!(picked(&standard, Want::Play), Some((251, true)));
-        assert_eq!(picked(&standard, Want::Aac), Some((140, false)));
+        assert_eq!(picked(&standard, Want::Play(Tier::Highest)), Some((251, true)));
+        assert_eq!(picked(&standard, Want::Aac(Tier::Highest)), Some((140, false)));
         // An .m4a download never takes Opus, even when it's all there is; an .opus one
         // takes AAC when that's all there is.
-        assert_eq!(picked(&[f(251, opus)], Want::Aac), None);
-        assert_eq!(picked(&[f(141, aac)], Want::Opus), Some((141, false)));
+        assert_eq!(picked(&[f(251, opus)], Want::Aac(Tier::Highest)), None);
+        assert_eq!(picked(&[f(141, aac)], Want::Opus(Tier::Highest)), Some((141, false)));
+        // The tiers under Highest are ceilings: High never takes Premium's 256,
+        // Medium takes Opus ~70, Low (data saver) Opus ~50 — and an .m4a download
+        // at Medium or Low takes HE-AAC ~48, AAC having no ~70 stream.
+        assert_eq!(picked(&all, Want::Play(Tier::High)), Some((251, true)));
+        assert_eq!(picked(&all, Want::Play(Tier::Medium)), Some((250, true)));
+        assert_eq!(picked(&all, Want::Play(Tier::Low)), Some((249, true)));
+        assert_eq!(picked(&all, Want::Aac(Tier::High)), Some((140, false)));
+        assert_eq!(picked(&[f(139, aac), f(140, aac), f(141, aac)], Want::Aac(Tier::Low)), Some((139, false)));
+        assert_eq!(picked(&all, Want::Opus(Tier::Medium)), Some((250, true)));
+        // A song with nothing at or under the tier still plays, in what it has.
+        assert_eq!(picked(&standard, Want::Play(Tier::Low)), Some((140, false)));
     }
 
     #[test]

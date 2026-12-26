@@ -268,18 +268,18 @@ mod tests {
     #[test]
     fn only_a_format_with_a_url_and_no_drm_is_taken() {
         let ok = |formats: Value| json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": formats, "serverAbrStreamingUrl": "https://a/"}});
-        let why = |resp: &Value| playable(resp, Want::Play).unwrap_err().to_string();
+        let why = |resp: &Value| playable(resp, Want::Play(crate::quality::Tier::Highest)).unwrap_err().to_string();
         let both = ok(json!([{"itag": 140, "url": "https://a/140"}, {"itag": 251, "signatureCipher": "s=1"}]));
-        assert_eq!(playable(&both, Want::Play).unwrap()["itag"], 251);
-        assert_eq!(playable(&both, Want::Aac).unwrap()["itag"], 140);
+        assert_eq!(playable(&both, Want::Play(crate::quality::Tier::Highest)).unwrap()["itag"], 251);
+        assert_eq!(playable(&both, Want::Aac(crate::quality::Tier::Highest)).unwrap()["itag"], 140);
         // The better one can't be fetched: the other.
-        assert_eq!(playable(&ok(json!([{"itag": 140, "url": "https://a/140"}, {"itag": 251}])), Want::Play).unwrap()["itag"], 140);
-        assert_eq!(playable(&ok(json!([{"itag": 140, "url": "https://a/140"}, {"itag": 251, "url": "https://a/251", "drmFamilies": ["WIDEVINE"]}])), Want::Play).unwrap()["itag"], 140);
+        assert_eq!(playable(&ok(json!([{"itag": 140, "url": "https://a/140"}, {"itag": 251}])), Want::Play(crate::quality::Tier::Highest)).unwrap()["itag"], 140);
+        assert_eq!(playable(&ok(json!([{"itag": 140, "url": "https://a/140"}, {"itag": 251, "url": "https://a/251", "drmFamilies": ["WIDEVINE"]}])), Want::Play(crate::quality::Tier::Highest)).unwrap()["itag"], 140);
         assert!(why(&ok(json!([{"itag": 251}]))).contains("SABR only"));
         assert!(why(&ok(json!([{"itag": 251, "url": "https://a/", "drmFamilies": ["WIDEVINE"]}]))).contains("DRM"));
         assert!(why(&ok(json!([]))).contains("no audio"));
         let refused = json!({"playabilityStatus": {"status": "UNPLAYABLE", "reason": "The page needs to be reloaded."}});
-        assert!(playable(&refused, Want::Play).unwrap_err().is::<Refused>());
+        assert!(playable(&refused, Want::Play(crate::quality::Tier::Highest)).unwrap_err().is::<Refused>());
     }
 
     #[test]

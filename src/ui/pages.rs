@@ -3693,6 +3693,36 @@ fn settings_content(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// A quality tier's name, with about the bitrate it takes.
+fn tier_label(tier: crate::quality::Tier) -> &'static str {
+    use crate::quality::Tier;
+    match tier {
+        Tier::Highest => tr!("settings-quality-highest"),
+        Tier::High => tr!("settings-quality-high"),
+        Tier::Medium => tr!("settings-quality-medium"),
+        Tier::Low => tr!("settings-quality-low"),
+    }
+}
+
+/// One streaming/download quality row: the tier picked from a menu. The tier it
+/// ends on, for the caller to keep and hand to the backend.
+fn quality_row(ui: &mut Ui, title: &str, desc: &str, now: crate::quality::Tier) -> crate::quality::Tier {
+    let mut pick = now;
+    setting_row(ui, title, Some(desc), |ui| {
+        let btn = dropdown_button(ui, tier_label(now), 190.0, title);
+        widgets::menu_popup(&btn).show(|ui| {
+            widgets::menu_body(ui, 190.0);
+            for tier in crate::quality::Tier::ALL {
+                if option_row(ui, tier_label(tier), tier == now).clicked() {
+                    pick = tier;
+                    ui.close();
+                }
+            }
+        });
+    });
+    pick
+}
+
 /// Settings › Sound.
 fn settings_sound(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-sound"), None, None, |ui| {
@@ -3738,11 +3768,22 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, tr!("settings-high-quality-audio"), Some(tr!("settings-high-quality-audio-desc")), |ui| {
-            if toggle(ui, &mut app.high_quality, tr!("settings-high-quality-audio")).changed() {
-                app.backend.set_high_quality(app.high_quality);
+        // Streaming quality, picked for Wi-Fi and for mobile data separately: the
+        // connection in use when a song starts says which one it takes.
+        let wifi_title = if cfg!(target_os = "android") { tr!("settings-stream-quality-wifi") } else { tr!("settings-stream-quality") };
+        let wifi = quality_row(ui, wifi_title, tr!("settings-stream-quality-desc"), app.stream_quality_wifi);
+        if wifi != app.stream_quality_wifi {
+            app.stream_quality_wifi = wifi;
+            app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+        }
+        if cfg!(target_os = "android") {
+            divider(ui);
+            let mobile = quality_row(ui, tr!("settings-stream-quality-mobile"), tr!("settings-stream-quality-mobile-desc"), app.stream_quality_mobile);
+            if mobile != app.stream_quality_mobile {
+                app.stream_quality_mobile = mobile;
+                app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
             }
-        });
+        }
         divider(ui);
         stereo_settings(app, ui);
         divider(ui);
@@ -3926,6 +3967,12 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+        divider(ui);
+        let download = quality_row(ui, tr!("settings-download-quality"), tr!("settings-download-quality-desc"), app.download_quality);
+        if download != app.download_quality {
+            app.download_quality = download;
+            app.backend.set_download_quality(download);
+        }
         if now == FileFormat::Opus {
             divider(ui);
             let label = |only: bool| if only { tr!("settings-no-opus-skip") } else { tr!("settings-no-opus-aac") };
@@ -6476,7 +6523,8 @@ fn stereo_settings(app: &mut App, ui: &mut Ui) {
 
 /// A dropdown's closed state: the chosen value and a chevron on a glass pill.
 pub(super) fn dropdown_button(ui: &mut Ui, value: &str, width: f32, name: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let height = if cfg!(target_os = "android") { 48.0 } else { 36.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
@@ -6511,7 +6559,9 @@ pub(super) fn option_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Resp
 
 /// An option with an icon before it.
 fn option_row_marked(ui: &mut Ui, label: &str, mark: Option<char>, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    // A finger's target on a phone, a mouse row elsewhere.
+    let height = if cfg!(target_os = "android") { 48.0 } else { 34.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     if h > 0.0 || selected {

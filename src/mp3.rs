@@ -4,9 +4,9 @@
 
 use rodio::Source;
 
-/// Constant bitrate, in kbps: a little above what the source streams carry, so the
-/// second lossy step costs as little as it can.
-const KBPS: u32 = 256;
+/// The constant bitrate a download quality tier encodes at is `quality::Tier::mp3_kbps`:
+/// a little above what the source stream carries, so the second lossy step costs as
+/// little as it can, and smaller where the listener asked for smaller downloads.
 
 /// Samples handed to the encoder at a time: 8 frames of stereo, a whole number of samples
 /// for any channel count up to 6.
@@ -24,10 +24,10 @@ pub fn is_mp3(head: &[u8]) -> bool {
 /// constant-bitrate MP3. The stream's first frame is an Info tag with the encoder's delay and padding, so
 /// players trim them for gapless playback, and know the length and where to seek without
 /// reading the whole file.
-pub fn encode_mp3(audio: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+pub fn encode_mp3(audio: Vec<u8>, kbps: u32) -> anyhow::Result<Vec<u8>> {
     let source = crate::stream::decoder(crate::stream::Shared::from_bytes(audio, 0, None), true)?;
     let (channels, rate) = (source.channels().get(), source.sample_rate().get());
-    encode(source, channels, rate)
+    encode(source, channels, rate, kbps)
 }
 
 /// The MPEG-1 rate a song at `rate` is encoded at, if not its own. Only MPEG-1 Layer III
@@ -42,10 +42,10 @@ fn mpeg1_rate(rate: u32) -> Option<u32> {
 }
 
 /// Encode interleaved samples at `rate`, resampled first if it isn't an MPEG-1 rate.
-fn encode(source: impl Iterator<Item = f32>, channels: u16, rate: u32) -> anyhow::Result<Vec<u8>> {
+fn encode(source: impl Iterator<Item = f32>, channels: u16, rate: u32, kbps: u32) -> anyhow::Result<Vec<u8>> {
     match mpeg1_rate(rate) {
-        None => encode_at(source, channels, rate),
-        Some(to) => encode_at(resample(source.collect(), channels, rate, to)?.into_iter(), channels, to),
+        None => encode_at(source, channels, rate, kbps),
+        Some(to) => encode_at(resample(source.collect(), channels, rate, to)?.into_iter(), channels, to, kbps),
     }
 }
 
@@ -134,7 +134,7 @@ fn resample_each(mut source: impl Iterator<Item = f32>, channels: u16, from: u32
 /// once it's resampled (what's above half the new rate is filtered out of it, which
 /// moves its peaks): that one is turned down as a whole by as much, found by a pass
 /// over it first, where the encoder would cut the peaks off.
-pub fn encode_mp3_file(from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
+pub fn encode_mp3_file(from: &std::path::Path, to: &std::path::Path, kbps: u32) -> anyhow::Result<()> {
     use std::io::Write;
     let source = crate::stream::file_decoder(from)?;
     let (channels, rate) = (source.channels().get(), source.sample_rate().get());
@@ -150,7 +150,7 @@ pub fn encode_mp3_file(from: &std::path::Path, to: &std::path::Path) -> anyhow::
         }
         None => 1.0,
     };
-    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig { bitrate_kbps: KBPS, vbr_quality: None });
+    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig { bitrate_kbps: kbps, vbr_quality: None });
     let out_rate = at.unwrap_or(rate);
     let mut samples = 0usize;
     let mut scaled = Vec::new();
@@ -189,8 +189,8 @@ pub fn encode_mp3_file(from: &std::path::Path, to: &std::path::Path) -> anyhow::
     Ok(())
 }
 
-fn encode_at(mut source: impl Iterator<Item = f32>, channels: u16, rate: u32) -> anyhow::Result<Vec<u8>> {
-    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig { bitrate_kbps: KBPS, vbr_quality: None });
+fn encode_at(mut source: impl Iterator<Item = f32>, channels: u16, rate: u32, kbps: u32) -> anyhow::Result<Vec<u8>> {
+    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig { bitrate_kbps: kbps, vbr_quality: None });
     let (mut chunk, mut samples) = (Vec::with_capacity(CHUNK), 0);
     loop {
         chunk.clear();
@@ -259,10 +259,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (from, to) = (dir.join("from.flac"), dir.join("to.mp3"));
         std::fs::write(&from, flac).unwrap();
-        super::encode_mp3_file(&from, &to).unwrap();
+        super::encode_mp3_file(&from, &to, 256).unwrap();
         let mp3 = std::fs::read(&to).unwrap();
         // The same MP3, to the byte, as the song converted in memory.
-        assert!(mp3 == super::encode_mp3(flac.to_vec()).unwrap());
+        assert!(mp3 == super::encode_mp3(flac.to_vec(), 256).unwrap());
         assert_eq!((mp3[0], mp3[1] & 0xfe, mp3[2] >> 4, (mp3[2] >> 2) & 3), (0xff, 0xfa, 0b1101, 0b01));
         let mut d = crate::stream::decoder(crate::stream::Shared::from_bytes(mp3, 0, None), true).unwrap();
         assert_eq!((d.channels().get(), d.sample_rate().get()), (channels, 48_000));
@@ -304,9 +304,9 @@ mod tests {
         std::fs::write(&from, &wav).unwrap();
         let over = super::resample(crate::stream::file_decoder(&from).unwrap().collect(), 1, 96_000, 48_000).unwrap().iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!(over > 1.05, "the fixture peaks at {over}");
-        super::encode_mp3_file(&from, &to).unwrap();
+        super::encode_mp3_file(&from, &to, 256).unwrap();
         let quiet = std::fs::read(&to).unwrap();
-        assert!(quiet != super::encode_mp3(wav).unwrap(), "turned down");
+        assert!(quiet != super::encode_mp3(wav, 256).unwrap(), "turned down");
         let decoded: Vec<f32> = crate::stream::decoder(crate::stream::Shared::from_bytes(quiet, 0, None), true).unwrap().collect();
         assert_eq!(decoded.len(), 48_000, "as long as it was, to the sample");
         let _ = std::fs::remove_dir_all(&dir);
@@ -321,7 +321,7 @@ mod tests {
         let Some(from) = std::env::var_os("YTM_MP3_FROM").map(std::path::PathBuf::from) else { return };
         let to = from.with_extension("converted.mp3");
         let started = std::time::Instant::now();
-        super::encode_mp3_file(&from, &to).unwrap();
+        super::encode_mp3_file(&from, &to, 256).unwrap();
         eprintln!("{} bytes to {} bytes of MP3 in {:?}", std::fs::metadata(&from).unwrap().len(), std::fs::metadata(&to).unwrap().len(), started.elapsed());
         let d = crate::stream::file_decoder(&to).unwrap();
         eprintln!("the MP3 runs {:?} at {} Hz", d.total_duration(), d.sample_rate().get());

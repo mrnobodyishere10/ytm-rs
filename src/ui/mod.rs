@@ -842,7 +842,11 @@ pub struct App {
     skip_silence: bool,
     /// Music keeps the screen on and unlocked too, not only a video.
     keep_screen_on: bool,
-    high_quality: bool,
+    /// Settings › Sound › Streaming quality, on Wi-Fi (unmetered) and on mobile
+    /// data (metered); Settings › Downloads › Download quality.
+    stream_quality_wifi: crate::quality::Tier,
+    stream_quality_mobile: crate::quality::Tier,
+    download_quality: crate::quality::Tier,
     backup_stream: bool,
     /// Settings › Account: the account counts as having YouTube Music Premium, for when
     /// the check misses it (#1220).
@@ -1491,8 +1495,16 @@ impl App {
         crate::lastfm::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
         saved::reset(logged_in);
-        // Before any request: a song started at launch (dev hooks) must see this setting.
-        backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
+        // Before any request: a song started at launch (dev hooks) must see these settings.
+        // From before the tiers: High quality on was Highest, off was High (~128 kbps),
+        // and mobile data took the same; downloads always took the best there was.
+        let stream_quality_wifi = get("stream_quality_wifi").map(|v| crate::quality::Tier::from_key(&v))
+            .unwrap_or(if get("high_quality").is_none_or(|v| v == "1") { crate::quality::Tier::Highest } else { crate::quality::Tier::High });
+        let stream_quality_mobile = get("stream_quality_mobile").map(|v| crate::quality::Tier::from_key(&v)).unwrap_or(stream_quality_wifi);
+        let download_quality = get("download_quality").map(|v| crate::quality::Tier::from_key(&v)).unwrap_or_default();
+        backend.set_stream_quality(stream_quality_wifi, stream_quality_mobile);
+        backend.set_download_quality(download_quality);
+        log::info!("audio quality: wifi={} mobile={} download={}", stream_quality_wifi.key(), stream_quality_mobile.key(), download_quality.key());
         let backup_stream = get("backup_stream").is_some_and(|v| v == "1");
         backend.set_backup_stream(backup_stream);
         let music_premium = get("music_premium").is_some_and(|v| v == "1");
@@ -1690,7 +1702,9 @@ impl App {
             pause_fade: get("pause_fade").is_none_or(|v| v == "1"),
             skip_silence: get("skip_silence").is_some_and(|v| v == "1"),
             keep_screen_on: get("keep_screen_on").is_some_and(|v| v == "1"),
-            high_quality: get("high_quality").is_none_or(|v| v == "1"),
+            stream_quality_wifi,
+            stream_quality_mobile,
+            download_quality,
             backup_stream,
             music_premium,
             audio_cache,
@@ -3722,7 +3736,11 @@ impl App {
         storage.set_string("pick_up_queue", b(self.pick_up_queue));
         storage.set_string("resume_on_open", b(self.resume_on_open));
         storage.set_string("keep_screen_on", b(self.keep_screen_on));
-        storage.set_string("high_quality", b(self.high_quality));
+        storage.set_string("stream_quality_wifi", self.stream_quality_wifi.key().to_owned());
+        storage.set_string("stream_quality_mobile", self.stream_quality_mobile.key().to_owned());
+        storage.set_string("download_quality", self.download_quality.key().to_owned());
+        // Kept in step for a version from before the tiers, if this one is rolled back.
+        storage.set_string("high_quality", b(self.stream_quality_wifi == crate::quality::Tier::Highest));
         storage.set_string("backup_stream", b(self.backup_stream));
         storage.set_string("music_premium", b(self.music_premium));
         storage.set_string("audio_cache", b(self.audio_cache));

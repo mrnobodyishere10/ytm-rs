@@ -59,6 +59,56 @@ impl Codec {
     }
 }
 
+/// The audio quality the listener picked (Settings › Sound, Settings › Downloads):
+/// which of YouTube's streams a song is taken in. YouTube offers no lossless stream;
+/// its ladder is Opus 249/250/251 (~50/70/130 kbps), AAC 139/140 (~48/128 kbps) and,
+/// for Premium accounts, Opus 774 and AAC 141 (~256 kbps). A tier is a ceiling with
+/// the closest stream at or under it first; a song missing that stream falls to the
+/// next closest rather than not playing (`innertube::Want::itags`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tier {
+    /// The best there is: Premium's 256 kbps where the account has it, else ~128.
+    #[default]
+    Highest,
+    /// ~128 kbps, never Premium's 256: the standard stream.
+    High,
+    /// ~70 kbps Opus where there is one (AAC only has ~48 below 128).
+    Medium,
+    /// ~50 kbps: data saver.
+    Low,
+}
+
+impl Tier {
+    pub const ALL: [Tier; 4] = [Tier::Highest, Tier::High, Tier::Medium, Tier::Low];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Tier::Highest => "highest",
+            Tier::High => "high",
+            Tier::Medium => "medium",
+            Tier::Low => "low",
+        }
+    }
+
+    /// A saved tier; anything unknown (an older or newer version's word) is `Highest`,
+    /// the quality this app always took before the setting existed.
+    pub fn from_key(key: &str) -> Self {
+        Tier::ALL.into_iter().find(|t| t.key() == key).unwrap_or_default()
+    }
+
+    /// The bitrate an MP3 download is encoded at for this tier (`mp3.rs`): a step
+    /// above the stream it came from, so the second lossy step costs as little as
+    /// it can, and smaller where the listener asked for smaller.
+    pub fn mp3_kbps(self) -> u32 {
+        match self {
+            Tier::Highest => 256,
+            Tier::High => 192,
+            Tier::Medium => 128,
+            Tier::Low => 96,
+        }
+    }
+}
+
 /// Where the playing audio came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -262,6 +312,18 @@ fn wav_float(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tier_survives_its_saved_word() {
+        for tier in Tier::ALL {
+            assert_eq!(Tier::from_key(tier.key()), tier);
+        }
+        assert_eq!(Tier::from_key(""), Tier::Highest);
+        assert_eq!(Tier::from_key("lossless"), Tier::Highest);
+        // Smaller tier, smaller MP3.
+        let kbps: Vec<u32> = Tier::ALL.iter().map(|t| t.mp3_kbps()).collect();
+        assert!(kbps.windows(2).all(|w| w[0] > w[1]), "{kbps:?}");
+    }
 
     #[test]
     fn full_info_reads_codec_bitrate_and_rate() {
