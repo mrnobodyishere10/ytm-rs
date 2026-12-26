@@ -2919,7 +2919,7 @@ mod tests {
         // MP3: converted from that Opus, and saved as an .mp3 with an ID3v2.3 tag in front
         // of the audio as it was encoded.
         let started = std::time::Instant::now();
-        let mp3 = crate::mp3::encode_mp3(OPUS_WEBM.to_vec()).unwrap();
+        let mp3 = crate::mp3::encode_mp3(OPUS_WEBM.to_vec(), 256).unwrap();
         eprintln!("1.01 s of Opus converted to {} bytes of MP3 in {:?}", mp3.len(), started.elapsed());
         // MPEG-1 Layer III, 256 kbps, 48 kHz; its first frame the Info tag (side info of
         // stereo: 32 bytes), with the delay and padding a player trims.

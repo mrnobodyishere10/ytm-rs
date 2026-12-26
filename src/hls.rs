@@ -431,7 +431,7 @@ mod tests {
         let api = crate::ytmapi::Api::new(&std::env::temp_dir().join("ytm-rs-hls-test"));
         let vd = api.visitor_data(false).await.unwrap();
         let http = reqwest::Client::new();
-        let e = crate::innertube::audio_stream(&http, "rFZHOHl-L8A", &vd, crate::innertube::Want::Opus).await.err().unwrap();
+        let e = crate::innertube::audio_stream(&http, "rFZHOHl-L8A", &vd, crate::innertube::Want::Opus(crate::quality::Tier::Highest)).await.err().unwrap();
         assert!(e.is::<crate::innertube::OnlyLive>(), "{e:#}");
         let s = crate::innertube::hls_audio(&http, "rFZHOHl-L8A", &vd).await.unwrap();
         let live = s.live.unwrap();

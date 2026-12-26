@@ -1462,9 +1462,15 @@ pub struct Backend {
     /// Whether the signed-in account has Premium; checked once per sign-in. A failed
     /// check is retried no sooner than `PREMIUM_RETRY` later.
     premium: Arc<tokio::sync::Mutex<Result<bool, Option<std::time::Instant>>>>,
-    /// High quality: with Premium, every song goes through the signed-in web player
-    /// for its 256 kbps stream instead of the anonymous 128 kbps one.
-    hq: Arc<std::sync::atomic::AtomicBool>,
+    /// Settings › Sound › Streaming quality, on an unmetered connection (Wi-Fi) and
+    /// on a metered one (mobile data): the tier (`quality::Tier`, by its place in
+    /// `Tier::ALL`) a played song's stream is picked at. `Highest` with Premium
+    /// goes through the signed-in web player for its 256 kbps stream.
+    stream_wifi: Arc<std::sync::atomic::AtomicU8>,
+    stream_mobile: Arc<std::sync::atomic::AtomicU8>,
+    /// Settings › Downloads › Download quality: the tier a download's stream (and
+    /// an MP3 conversion's bitrate) is picked at.
+    download_quality: Arc<std::sync::atomic::AtomicU8>,
     /// Settings › Storage › Keep played songs on disk: the size kept to, in bytes; 0 when off.
     audio_cache: Arc<std::sync::atomic::AtomicU64>,
     /// Songs written to it this session, to trim it every so often.
@@ -1526,7 +1532,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), music_premium: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), lookups: Default::default(), listed: Default::default(), ytdlp_runs: Default::default(), tv: Default::default(), prefetch_for: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), stream_wifi: Default::default(), stream_mobile: Default::default(), download_quality: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), music_premium: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), lookups: Default::default(), listed: Default::default(), ytdlp_runs: Default::default(), tv: Default::default(), prefetch_for: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -2697,10 +2703,10 @@ impl Backend {
         // or channel meanwhile makes what's opened stale.
         let asked = self.asked_as();
         let stale = || self.asked_as() != asked || LATEST.load(Ordering::Relaxed) != ticket;
-        // At launch, high quality with Premium needs the solver, which takes a few seconds:
+        // At launch, Highest quality with Premium needs the solver, which takes a few seconds:
         // opened before it's ready, this would be the standard stream, and Play would take it.
         if restored.is_some()
-            && self.hq.load(Ordering::Relaxed)
+            && self.stream_tier() == crate::quality::Tier::Highest
             && !self.jsc.ready(Script::Web)
             && !self.known_not_premium()
             && let Some(session) = self.api.account()
@@ -3647,8 +3653,8 @@ impl Backend {
                     }
                 }
                 Place::Kept => {
-                    // High quality with Premium plays Premium's stream: a standard copy isn't it.
-                    let want_premium = self.hq.load(Ordering::Relaxed) && !self.known_not_premium() && matches!(self.api.account(), Some(session) if self.is_premium(&session).await);
+                    // Highest quality with Premium plays Premium's stream: a standard copy isn't it.
+                    let want_premium = self.stream_tier() == crate::quality::Tier::Highest && !self.known_not_premium() && matches!(self.api.account(), Some(session) if self.is_premium(&session).await);
                     let (dir, id) = (self.data_dir.clone(), video_id.to_owned());
                     if let Some(shared) = tokio::task::spawn_blocking(move || crate::audio_cache::open(&dir, &id, want_premium)).await? {
                         return Ok(Found::Saved(shared));
@@ -3656,7 +3662,7 @@ impl Backend {
                 }
                 Place::YouTube => {
                     let _looking = self.listed.looking(video_id);
-                    let (source, s) = self.resolve(video_id, Want::Play, cancel).await?;
+                    let (source, s) = self.resolve(video_id, Want::Play(self.stream_tier()), cancel).await?;
                     return Ok(Found::Url(source, s));
                 }
             }
@@ -3833,11 +3839,19 @@ impl Backend {
     fn refresher(&self, source: Source, video_id: &str, stream: &ResolvedStream) -> stream::Refresh {
         let (this, id) = (self.clone(), video_id.to_owned());
         let (opus, size) = (stream.opus, stream.size);
+        // The tier the stream in hand was picked at, by its itag, so a fresh URL is
+        // for the same stream even if the setting changed meanwhile.
+        let tier = match stream.info.itag {
+            Some(251 | 140) => crate::quality::Tier::High,
+            Some(250) => crate::quality::Tier::Medium,
+            Some(249 | 139) => crate::quality::Tier::Low,
+            _ => crate::quality::Tier::Highest,
+        };
         let starts = stream.starts.as_deref().map(Arc::<[f64]>::from);
         Arc::new(move || {
             let (this, id, starts) = (this.clone(), id.clone(), starts.clone());
             Box::pin(async move {
-                let want = if opus { Want::Opus } else { Want::Aac };
+                let want = if opus { Want::Opus(tier) } else { Want::Aac(tier) };
                 // A fresh one: not the yt-dlp answer that was refused.
                 this.ytdlp_runs.forget(&id);
                 let s = this.resolve_from(source, &id, want, &|| false).await?;
@@ -3876,8 +3890,8 @@ impl Backend {
         })
     }
 
-    /// Download a song into the downloads folder, at the best quality the account gets, in
-    /// the format the setting says.
+    /// Download a song into the downloads folder, at the download quality the setting
+    /// says, in the format it says.
     /// `behind_player`: each part waits while the playing song still needs some of its own.
     /// Returns the file, and whether this saved it (false: it was there already).
     /// `folder`: the album's or playlist's own it goes in.
@@ -3901,7 +3915,8 @@ impl Backend {
             crate::audio_cache::remove(&self.data_dir, &t.id);
             return Ok((path, true));
         }
-        // MP3 is converted from the best stream there is, Opus mostly.
+        // MP3 is converted from the stream the download quality picks, Opus mostly.
+        let tier = self.download_tier();
         let opus = matches!(format, crate::downloads::FileFormat::Opus | crate::downloads::FileFormat::Mp3);
         let ahead: Option<stream::Ahead> = behind_player.then(|| {
             let current = self.current.clone();
@@ -3910,7 +3925,7 @@ impl Backend {
         let mut tries = 0;
         let shared = loop {
             tries += 1;
-            let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }, &|| false).await?;
+            let (source, s) = self.resolve(&t.id, if opus { Want::Opus(tier) } else { Want::Aac(tier) }, &|| false).await?;
             log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
             let opus_only = format == crate::downloads::FileFormat::Opus && crate::downloads::opus_only();
             anyhow::ensure!(s.opus || !opus_only, "this song has no Opus stream, and downloads are set to skip it");
@@ -3929,7 +3944,7 @@ impl Backend {
         if format == crate::downloads::FileFormat::Mp3 {
             // Encoding takes a core for a second or two a song: an album's worth at once
             // would take them all, playback's too.
-            audio = to_mp3(&t.id, audio).await?;
+            audio = to_mp3(&t.id, audio, tier.mp3_kbps()).await?;
         }
         let (duration_ms, loudness) = (shared.duration_ms, shared.loudness_db);
         let (t, cover) = self.as_saved(t).await;
@@ -3981,7 +3996,7 @@ impl Backend {
             async move {
                 let (part, looked) = own_file(dir, &t.id, song, &found).await?;
                 let (track, cover) = self.as_saved(t).await;
-                keep_own(part, looked, format, track, cover, for_video, folder).await
+                keep_own(part, looked, format, self.download_tier().mp3_kbps(), track, cover, for_video, folder).await
             }
         };
         download_from(&self.refusals, &t.id, &song, &sources::for_download(), stopped, keep).await
@@ -4174,14 +4189,17 @@ impl Backend {
         self.wake();
     }
 
-    /// Find a stream URL, trying the fastest source that can play the song. A download
-    /// (`want` other than `Play`) takes the high quality stream whatever the setting, and
-    /// waits for the solver it needs. Playback takes Opus where there is one (Premium's
-    /// 774 at ~256 kbps, else 251); a download takes the format it's saved in.
+    /// Find a stream URL, trying the fastest source that can play the song, at the
+    /// quality tier `want` carries (streaming and downloads are set separately). At
+    /// `Highest`, a download waits for the solver Premium's stream needs, and
+    /// playback takes Opus where there is one (Premium's 774 at ~256 kbps, else
+    /// 251); below it, the closest stream at or under the tier (`Want::itags`), and
+    /// no solver is waited for. A download takes the format it's saved in.
     async fn resolve(&self, video_id: &str, want: Want, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
-        let best = want != Want::Play;
-        let hq = best || self.hq.load(Ordering::Relaxed);
-        if best
+        let best = !want.is_play();
+        let hq = want.tier() == crate::quality::Tier::Highest;
+        log::info!("{video_id}: {} quality {}", if best { "download" } else { "streaming" }, want.tier().key());
+        if best && hq
             && !self.jsc.ready(Script::Web)
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
@@ -4208,7 +4226,7 @@ impl Backend {
         {
             match self.resolve_from(Source::WebMusic, video_id, want, cancel).await {
                 // No Opus for an .opus download: visionOS's 251, else this 256 kbps AAC.
-                Ok(aac) if want == Want::Opus && !aac.opus && !visionos_out() => {
+                Ok(aac) if matches!(want, Want::Opus(_)) && !aac.opus && !visionos_out() => {
                     return Ok(match self.resolve_from(Source::VisionOs, video_id, want, cancel).await {
                         Ok(s) if s.opus => (Source::VisionOs, s),
                         _ => (Source::WebMusic, aac),
@@ -4224,7 +4242,7 @@ impl Backend {
         }
         // Downloads stay on the file stream: they're saved as the file it is.
         if !best && self.visionos_hls.load(Ordering::Relaxed) && !self.refused(video_id, Source::VisionOsHls) {
-            match self.resolve_from(Source::VisionOsHls, video_id, Want::Aac, cancel).await {
+            match self.resolve_from(Source::VisionOsHls, video_id, Want::Aac(want.tier()), cancel).await {
                 Ok(s) => return Ok((Source::VisionOsHls, s)),
                 // The signed-in paths below take it.
                 Err(e) if needs_account(&e) => {}
@@ -4242,7 +4260,7 @@ impl Backend {
                 }
             }
             anyhow::ensure!(!self.refused(video_id, Source::IosProducer), "{}", crate::tr!("backend-stream-refused"));
-            return Ok((Source::IosProducer, self.resolve_from(Source::IosProducer, video_id, Want::Aac, cancel).await?));
+            return Ok((Source::IosProducer, self.resolve_from(Source::IosProducer, video_id, Want::Aac(want.tier()), cancel).await?));
         }
         match self.resolve_from(Source::VisionOs, video_id, want, cancel).await {
             Ok(s) => Ok((Source::VisionOs, s)),
@@ -4281,7 +4299,7 @@ impl Backend {
                 if self.refused(video_id, Source::IosProducer) {
                     return Err(anyhow::anyhow!("{}", crate::tr!("backend-stream-refused")));
                 }
-                match self.resolve_from(Source::IosProducer, video_id, Want::Aac, cancel).await {
+                match self.resolve_from(Source::IosProducer, video_id, Want::Aac(want.tier()), cancel).await {
                     Ok(s) => {
                         log::info!("{video_id}: visionOS said {e}; iOS Producer plays it");
                         Ok((Source::IosProducer, s))
@@ -4293,7 +4311,7 @@ impl Backend {
                 }
             }
             Err(e) if !best && e.is::<innertube::OnlyLive>() && !self.refused(video_id, Source::VisionOsHls) => {
-                Ok((Source::VisionOsHls, self.resolve_from(Source::VisionOsHls, video_id, Want::Aac, cancel).await?))
+                Ok((Source::VisionOsHls, self.resolve_from(Source::VisionOsHls, video_id, Want::Aac(want.tier()), cancel).await?))
             }
             Err(e) => Err(e),
         }
@@ -4332,7 +4350,7 @@ impl Backend {
             // the audio's kept answer too, on purpose: reused, it would list no videos. (The
             // TV player's never does.)
             self.ytdlp_runs.forget_ytdlp(video_id);
-            self.resolve_from(Source::YtDlp, video_id, Want::Aac, cancel).await?;
+            self.resolve_from(Source::YtDlp, video_id, Want::Aac(want.tier()), cancel).await?;
             // Never the list as it is: its URLs may be another account's or exit's.
             pick(listed().ok_or_else(|| anyhow::anyhow!("the videos it listed can't be used: the account, proxy exit or clock changed, or a URL has no usable expiry time"))?)
         };
@@ -4389,7 +4407,7 @@ impl Backend {
     async fn signed_in(&self, session: &webmusic::Session, video_id: &str, want: Want, blocked: bool, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
         let premium = self.premium_answer(session).await;
         // Downloads stay on the file stream: they're saved as the file it is.
-        let safari = want == Want::Play && self.backup_stream.load(Ordering::Relaxed);
+        let safari = want.is_play() && self.backup_stream.load(Ordering::Relaxed);
         let mut last = None;
         let mut feed_asked = false;
         for source in signed_in_order(premium, safari, blocked, |s| self.refused(video_id, s)) {
@@ -4453,7 +4471,7 @@ impl Backend {
             Source::VisionOs => plain(self.visionos_stream(video_id, want).await?, innertube::UA, Origin::Stream),
             Source::IosProducer => {
                 let vd = self.api.visitor_data(false).await?;
-                plain(innertube::ios_producer_audio_stream(&self.http(), video_id, &vd).await?, innertube::IOS_PRODUCER_UA, Origin::Stream)
+                plain(innertube::ios_producer_audio_stream(&self.http(), video_id, &vd, want.tier()).await?, innertube::IOS_PRODUCER_UA, Origin::Stream)
             }
             Source::VisionOsHls => {
                 let s = self.visionos_hls(video_id).await?;
@@ -4498,7 +4516,7 @@ impl Backend {
                 let format = match (source, want) {
                     (Source::SafariHls, _) => ytdlp::Format::SafariHls,
                     // The TV player's Opus is visionOS's, which plays too.
-                    (Source::Tv, Want::Play) | (_, Want::Opus) => ytdlp::Format::Opus,
+                    (Source::Tv, Want::Play(_)) | (_, Want::Opus(_)) => ytdlp::Format::Opus,
                     _ => ytdlp::Format::File,
                 };
                 // yt-dlp takes seconds, and so does the wait for a TV stream: a run for the
@@ -4514,7 +4532,7 @@ impl Backend {
                 };
                 self.ytdlp_runs.get(key, cancel, handing_off, move |unwanted| async move {
                     match source {
-                        Source::Tv => this.run_tv(&id, if format == ytdlp::Format::Opus { Want::Opus } else { Want::Aac }, &*unwanted).await,
+                        Source::Tv => this.run_tv(&id, if format == ytdlp::Format::Opus { Want::Opus(want.tier()) } else { Want::Aac(want.tier()) }, &*unwanted).await,
                         _ => this.run_ytdlp(&id, format, &*unwanted).await,
                     }
                 }).await?
@@ -4725,22 +4743,43 @@ impl Backend {
         &self.data_dir
     }
 
-    /// What a prefetch is opened for: High quality, the backup stream, Music Premium set
-    /// by hand, and the list of the user's sources. Changed while one is under way, it's
-    /// dropped (`set_high_quality`, `set_backup_stream`, `set_music_premium`,
-    /// `sources_changed`).
+    /// What a prefetch is opened for: the streaming quality, the backup stream, Music
+    /// Premium set by hand, and the list of the user's sources. Changed while one is
+    /// under way, it's dropped (`set_stream_quality`, `set_backup_stream`,
+    /// `set_music_premium`, `sources_changed`).
     fn stream_settings(&self) -> StreamSettings {
-        StreamSettings::read(&self.hq, &self.backup_stream, &self.music_premium)
+        StreamSettings::read(&self.stream_wifi, &self.stream_mobile, &self.backup_stream, &self.music_premium)
     }
 
-    /// The next song, fetched ahead in the old quality, is fetched again in the new one.
-    pub fn set_high_quality(&self, on: bool) {
+    /// The streaming quality tier for the connection in use now: the metered one
+    /// (mobile data, a metered hotspot) where Android says the connection is
+    /// metered, the unmetered (Wi-Fi) one elsewhere — a desktop is unmetered.
+    pub fn stream_tier(&self) -> crate::quality::Tier {
+        let at = if crate::android_bridge::network_metered() { &self.stream_mobile } else { &self.stream_wifi };
+        tier_of(at)
+    }
+
+    /// The download quality tier.
+    pub fn download_tier(&self) -> crate::quality::Tier {
+        tier_of(&self.download_quality)
+    }
+
+    /// Settings › Sound › Streaming quality. The next song, fetched ahead in the old
+    /// quality, is fetched again in the new one.
+    pub fn set_stream_quality(&self, wifi: crate::quality::Tier, mobile: crate::quality::Tier) {
         let mut prefetched = self.prefetched.lock().unwrap();
-        if self.hq.swap(on, Ordering::Relaxed) != on {
+        let changed = self.stream_wifi.swap(tier_at(wifi), Ordering::Relaxed) != tier_at(wifi)
+            || self.stream_mobile.swap(tier_at(mobile), Ordering::Relaxed) != tier_at(mobile);
+        if changed {
             let next = prefetched.take();
             drop(prefetched);
             self.drop_next(next);
         }
+    }
+
+    /// Settings › Downloads › Download quality: from the next download.
+    pub fn set_download_quality(&self, tier: crate::quality::Tier) {
+        self.download_quality.store(tier_at(tier), Ordering::Relaxed);
     }
 
     pub fn set_backup_stream(&self, on: bool) {
@@ -5429,7 +5468,7 @@ async fn own_file(dir: &std::path::Path, video_id: &str, song: &crate::sources::
 /// downloads are set to MP3 and it isn't one, converted to that as YouTube's audio is,
 /// from the file to a file beside it (`mp3::encode_mp3_file`), never whole in memory.
 /// (Opus, which only the app's own decoder plays, and from memory, is a few megabytes.)
-async fn keep_own(part: Removed, looked: stream::Looked, format: crate::downloads::FileFormat, track: Track, cover: Option<Vec<u8>>, for_video: Option<String>, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<PathBuf> {
+async fn keep_own(part: Removed, looked: stream::Looked, format: crate::downloads::FileFormat, mp3_kbps: u32, track: Track, cover: Option<Vec<u8>>, for_video: Option<String>, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<PathBuf> {
     let duration_ms = looked.duration.map_or(0, |d| d.as_millis() as u64);
     let original = part.0.clone();
     if format == crate::downloads::FileFormat::Mp3 && looked.codec == crate::quality::Codec::Opus {
@@ -5437,7 +5476,7 @@ async fn keep_own(part: Removed, looked: stream::Looked, format: crate::download
             anyhow::ensure!(std::fs::metadata(&original)?.len() <= crate::downloads::WHOLE_MOST, "too large an Opus file to convert");
             Ok(std::fs::read(original)?)
         });
-        let audio = to_mp3(&track.id, read.await??).await?;
+        let audio = to_mp3(&track.id, read.await??, mp3_kbps).await?;
         return tokio::task::spawn_blocking(move || crate::downloads::save(&track, &audio, duration_ms, None, cover, for_video, folder.as_ref())).await?;
     }
     let mut converted = None;
@@ -5445,7 +5484,7 @@ async fn keep_own(part: Removed, looked: stream::Looked, format: crate::download
         let _turn = ENCODING.acquire().await?;
         let (started, mp3) = (std::time::Instant::now(), Removed(original.with_extension("mp3.part")));
         let (from, to) = (original.clone(), mp3.0.clone());
-        tokio::task::spawn_blocking(move || crate::mp3::encode_mp3_file(&from, &to)).await??;
+        tokio::task::spawn_blocking(move || crate::mp3::encode_mp3_file(&from, &to, mp3_kbps)).await??;
         log::info!("download {}: converted to MP3 in {:.1?}", track.id, started.elapsed());
         converted = Some(mp3);
     }
@@ -5458,10 +5497,10 @@ async fn keep_own(part: Removed, looked: stream::Looked, format: crate::download
 static ENCODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// A download's audio as an MP3.
-async fn to_mp3(id: &str, audio: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+async fn to_mp3(id: &str, audio: Vec<u8>, kbps: u32) -> anyhow::Result<Vec<u8>> {
     let _turn = ENCODING.acquire().await?;
     let started = std::time::Instant::now();
-    let audio = tokio::task::spawn_blocking(move || crate::mp3::encode_mp3(audio)).await??;
+    let audio = tokio::task::spawn_blocking(move || crate::mp3::encode_mp3(audio, kbps)).await??;
     log::info!("download {id}: converted to MP3 in {:.1?}", started.elapsed());
     Ok(audio)
 }
@@ -5934,10 +5973,21 @@ fn drop_prefetch(prefetched: &StreamSlot) {
     }
 }
 
+/// A quality tier as the byte the backend keeps it in: its place in `Tier::ALL`.
+fn tier_at(tier: crate::quality::Tier) -> u8 {
+    crate::quality::Tier::ALL.iter().position(|t| *t == tier).unwrap_or(0) as u8
+}
+
+/// The tier a kept byte says; anything past the list is `Highest`.
+fn tier_of(at: &std::sync::atomic::AtomicU8) -> crate::quality::Tier {
+    crate::quality::Tier::ALL.get(at.load(Ordering::Relaxed) as usize).copied().unwrap_or_default()
+}
+
 /// The settings a stream is opened for: a prefetch opened for others is dropped.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct StreamSettings {
-    high_quality: bool,
+    stream_wifi: crate::quality::Tier,
+    stream_mobile: crate::quality::Tier,
     backup_stream: bool,
     /// Settings › Account › My account has YouTube Music Premium.
     music_premium: bool,
@@ -5946,9 +5996,10 @@ struct StreamSettings {
 }
 
 impl StreamSettings {
-    fn read(hq: &std::sync::atomic::AtomicBool, backup_stream: &std::sync::atomic::AtomicBool, music_premium: &std::sync::atomic::AtomicBool) -> Self {
+    fn read(wifi: &std::sync::atomic::AtomicU8, mobile: &std::sync::atomic::AtomicU8, backup_stream: &std::sync::atomic::AtomicBool, music_premium: &std::sync::atomic::AtomicBool) -> Self {
         Self {
-            high_quality: hq.load(Ordering::Relaxed),
+            stream_wifi: tier_of(wifi),
+            stream_mobile: tier_of(mobile),
             backup_stream: backup_stream.load(Ordering::Relaxed),
             music_premium: music_premium.load(Ordering::Relaxed),
             sources: crate::sources::changes(),
@@ -6630,36 +6681,40 @@ mod join_preview_tests {
 #[cfg(test)]
 mod stream_settings_tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU8};
 
-    /// A prefetch under way when High quality (the backup stream, Music Premium set by
+    /// A prefetch under way when the streaming quality (the backup stream, Music Premium set by
     /// hand) changes is for the old setting: what it was opened for no longer matches, so
     /// it isn't installed.
     #[test]
     fn a_prefetch_from_before_a_quality_change_is_stale() {
-        let (hq, backup, music_premium) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
-        let opened_for = StreamSettings::read(&hq, &backup, &music_premium);
-        assert_eq!(StreamSettings::read(&hq, &backup, &music_premium), opened_for);
-        hq.store(true, Ordering::Relaxed);
-        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "High quality turned on");
-        hq.store(false, Ordering::Relaxed);
+        let (wifi, mobile, backup, music_premium) = (AtomicU8::new(0), AtomicU8::new(0), AtomicBool::new(false), AtomicBool::new(false));
+        let read = || StreamSettings::read(&wifi, &mobile, &backup, &music_premium);
+        let opened_for = read();
+        assert_eq!(read(), opened_for);
+        wifi.store(tier_at(crate::quality::Tier::Low), Ordering::Relaxed);
+        assert_ne!(read(), opened_for, "the Wi-Fi streaming quality changed");
+        wifi.store(0, Ordering::Relaxed);
+        mobile.store(tier_at(crate::quality::Tier::Medium), Ordering::Relaxed);
+        assert_ne!(read(), opened_for, "the mobile streaming quality changed");
+        mobile.store(0, Ordering::Relaxed);
         backup.store(true, Ordering::Relaxed);
-        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "the backup stream turned on");
+        assert_ne!(read(), opened_for, "the backup stream turned on");
         backup.store(false, Ordering::Relaxed);
         music_premium.store(true, Ordering::Relaxed);
-        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "Music Premium set by hand");
+        assert_ne!(read(), opened_for, "Music Premium set by hand");
     }
 
     /// Nor one opened while the user's list of sources changed: it was found by the old
     /// list, and would put a removed source's file back where `sources_changed` cleared it.
     #[test]
     fn a_prefetch_from_before_the_sources_changed_is_stale() {
-        let (hq, backup, music_premium) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
-        let opened_for = StreamSettings::read(&hq, &backup, &music_premium);
+        let (wifi, mobile, backup, music_premium) = (AtomicU8::new(0), AtomicU8::new(0), AtomicBool::new(false), AtomicBool::new(false));
+        let opened_for = StreamSettings::read(&wifi, &mobile, &backup, &music_premium);
         // (A folder with nothing saved: the list in use becomes an empty one.)
         let dir = std::env::temp_dir().join(format!("ytm-rs-stream-settings-{}", std::process::id()));
         crate::sources::load(&dir);
-        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "the list was put to use again");
+        assert_ne!(StreamSettings::read(&wifi, &mobile, &backup, &music_premium), opened_for, "the list was put to use again");
     }
 }
 
@@ -7677,7 +7732,7 @@ mod resolve_tests {
     }
 
     fn run_key(video_id: &str) -> RunKey {
-        RunKey { video_id: video_id.into(), source: Source::YtDlp, format: ytdlp::Format::File, asking_as: (1, 0), settings: StreamSettings { high_quality: false, backup_stream: false, music_premium: false, sources: 0 }, ytdlp: 0 }
+        RunKey { video_id: video_id.into(), source: Source::YtDlp, format: ytdlp::Format::File, asking_as: (1, 0), settings: StreamSettings { stream_wifi: crate::quality::Tier::Highest, stream_mobile: crate::quality::Tier::Highest, backup_stream: false, music_premium: false, sources: 0 }, ytdlp: 0 }
     }
 
     #[test]
@@ -7746,7 +7801,7 @@ mod resolve_tests {
         let other = [
             RunKey { asking_as: (2, 0), ..run_key("a") },
             RunKey { asking_as: (1, 1), ..run_key("a") },
-            RunKey { settings: StreamSettings { high_quality: true, ..run_key("a").settings }, ..run_key("a") },
+            RunKey { settings: StreamSettings { stream_mobile: crate::quality::Tier::Low, ..run_key("a").settings }, ..run_key("a") },
             RunKey { settings: StreamSettings { backup_stream: true, ..run_key("a").settings }, ..run_key("a") },
             RunKey { settings: StreamSettings { music_premium: true, ..run_key("a").settings }, ..run_key("a") },
             RunKey { settings: StreamSettings { sources: 1, ..run_key("a").settings }, ..run_key("a") },
@@ -8098,7 +8153,7 @@ mod resolve_tests {
         let (http, solver) = (reqwest::Client::new(), jsc::Solver::new(&dir));
         let id = std::env::var("YTM_RSS_EPISODE").unwrap_or_else(|_| "M77cW_SUPm4".into());
         let vd = api.visitor_data(false).await.unwrap();
-        let Err(e) = innertube::audio_stream(&http, &id, &vd, Want::Aac).await else { panic!("visionOS played {id}") };
+        let Err(e) = innertube::audio_stream(&http, &id, &vd, Want::Aac(crate::quality::Tier::Highest)).await else { panic!("visionOS played {id}") };
         println!("visionOS: {e:#}");
         assert!(not_available(&e), "{e:#}");
         let t = std::time::Instant::now();
@@ -8739,21 +8794,21 @@ mod own_source_tests {
     fn a_prefetch_is_moot_once_the_account_or_settings_change() {
         use std::sync::atomic::{AtomicBool, AtomicU64};
         let api = ytmapi::Api::new(&std::env::temp_dir().join("ytm-rs-prefetch-asked-as-test"));
-        let (generation, hq, backup, music_premium) = (AtomicU64::new(1), AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false));
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
-        assert_eq!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked);
+        let (generation, wifi, mobile, backup, music_premium) = (AtomicU64::new(1), std::sync::atomic::AtomicU8::new(0), std::sync::atomic::AtomicU8::new(0), AtomicBool::new(false), AtomicBool::new(false));
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium));
+        assert_eq!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked);
 
         api.sign_out();
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "another account's prefetch was kept");
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "another account's prefetch was kept");
         let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         hq.store(false, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch in the old quality was kept");
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch in the old quality was kept");
         let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         backup.store(true, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch for the old stream was kept");
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch for the old stream was kept");
         let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         generation.store(2, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch from before a skip was kept");
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch from before a skip was kept");
 
         let head = Shared::new(1 << 20, 0, None, true, true);
         let prefetched: StreamSlot = Arc::new(std::sync::Mutex::new(Some(("v".to_owned(), head.clone()))));

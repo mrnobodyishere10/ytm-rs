@@ -16,15 +16,54 @@ use crate::proxy::Over;
 pub const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 pub const IOS_PRODUCER_UA: &str = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
-/// The audio format a stream is picked in.
+/// The audio format a stream is picked in, at the quality tier the listener picked
+/// for it (`quality::Tier`): streaming and downloads are picked separately.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Want {
-    /// To play: whichever sounds best, Opus or AAC.
-    Play,
+    /// To play: whichever sounds best at the tier, Opus or AAC.
+    Play(crate::quality::Tier),
     /// A download saved as .m4a: AAC only.
-    Aac,
-    /// A download saved as .opus: Opus first, AAC where the song has none.
-    Opus,
+    Aac(crate::quality::Tier),
+    /// A download saved as .opus (or converted to .mp3): Opus first, AAC where the
+    /// song has none.
+    Opus(crate::quality::Tier),
+}
+
+impl Want {
+    pub fn tier(self) -> crate::quality::Tier {
+        match self {
+            Want::Play(t) | Want::Aac(t) | Want::Opus(t) => t,
+        }
+    }
+
+    pub fn is_play(self) -> bool {
+        matches!(self, Want::Play(_))
+    }
+
+    /// YouTube's audio itags in the order this want takes them. Premium has 774
+    /// (Opus) and 141 (AAC-LC) at ~256 kbps; 251 (Opus) and 140 (AAC-LC) are the
+    /// ~128 kbps pair; 250 is Opus at ~70, 249 Opus at ~50 and 139 HE-AAC at ~48.
+    /// A tier below `Highest` is a ceiling: the closest stream at or under it first
+    /// (Opus before AAC at a like bitrate, it sounds better there), then the ones
+    /// below, and the ones above only where a song has nothing else — a song in a
+    /// higher stream beats no song. An .m4a download never takes Opus at any tier.
+    pub fn itags(self) -> &'static [u64] {
+        use crate::quality::Tier::*;
+        match self {
+            Want::Play(Highest) => &[774, 141, 251, 140, 250, 139, 249],
+            Want::Play(High) => &[251, 140, 250, 139, 249, 774, 141],
+            Want::Play(Medium) => &[250, 139, 249, 140, 251, 774, 141],
+            Want::Play(Low) => &[249, 139, 250, 140, 251, 774, 141],
+            Want::Aac(Highest) => &[141, 140, 139],
+            Want::Aac(High) => &[140, 139, 141],
+            // AAC has no ~70 kbps stream: Medium and Low both take 139 (~48).
+            Want::Aac(Medium | Low) => &[139, 140, 141],
+            Want::Opus(Highest) => &[774, 251, 141, 140, 250, 139, 249],
+            Want::Opus(High) => &[251, 140, 250, 139, 249, 774, 141],
+            Want::Opus(Medium) => &[250, 139, 249, 140, 251, 774, 141],
+            Want::Opus(Low) => &[249, 139, 250, 140, 251, 774, 141],
+        }
+    }
 }
 
 pub struct Stream {
@@ -145,16 +184,16 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
 }
 
 /// [`audio_stream`] as iOS Producer, for a Made for Kids song (see [`IOS_PRODUCER`]).
-pub async fn ios_producer_audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str) -> anyhow::Result<Stream> {
+pub async fn ios_producer_audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, tier: crate::quality::Tier) -> anyhow::Result<Stream> {
     let resp = player_with(http, video_id, visitor_data, &IOS_PRODUCER).await?;
-    pick_audio(&resp, video_id, Want::Aac, "iOS Producer")
+    pick_audio(&resp, video_id, Want::Aac(tier), "iOS Producer")
 }
 
 fn pick_audio(resp: &Value, video_id: &str, want: Want, client_label: &str) -> anyhow::Result<Stream> {
-    // Opus in WebM (251) when it's wanted; AAC-LC in MP4 (140), HE-AAC (139) as fallbacks.
+    // The want's itags in order (`Want::itags`): the tier the listener picked, in
+    // the codec the stream is played or saved in.
     let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let itags: &[u64] = if want == Want::Aac { &[140, 139] } else { &[251, 140, 139] };
-    itags
+    want.itags()
         .iter()
         .find_map(|itag| {
             let f = audio_format(formats, *itag)?;
@@ -164,7 +203,7 @@ fn pick_audio(resp: &Value, video_id: &str, want: Want, client_label: &str) -> a
                 size: f["contentLength"].as_str()?.parse().ok()?,
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
                 loudness_db: loudness(resp, f),
-                opus: *itag == 251,
+                opus: matches!(itag, 249 | 250 | 251 | 774),
                 itag: *itag as u32,
                 bitrate: bitrate(f),
             })
@@ -709,9 +748,13 @@ mod tests {
                 ]
             }
         });
-        let opus = pick_audio(&resp, "seTbuUPzwFw", Want::Play, "visionOS").unwrap();
+        use crate::quality::Tier;
+        let opus = pick_audio(&resp, "seTbuUPzwFw", Want::Play(Tier::Highest), "visionOS").unwrap();
         assert_eq!((opus.url.as_str(), opus.size, opus.opus), ("https://a/251", 2_200_000, true));
-        let aac = pick_audio(&resp, "seTbuUPzwFw", Want::Aac, "iOS Producer").unwrap();
+        let aac = pick_audio(&resp, "seTbuUPzwFw", Want::Aac(Tier::Highest), "iOS Producer").unwrap();
         assert_eq!((aac.url.as_str(), aac.size, aac.opus), ("https://a/139", 1_126_625, false));
+        // Data saver takes the ~48 kbps stream that is there, not the ~128 one.
+        let low = pick_audio(&resp, "seTbuUPzwFw", Want::Play(Tier::Low), "visionOS").unwrap();
+        assert_eq!((low.url.as_str(), low.opus), ("https://a/139", false));
     }
 }
