@@ -1,0 +1,8 @@
+error[E0425]: cannot find value `want` in this scope
+    --> src/backend.rs:4353:66
+     |
+4353 |             self.resolve_from(Source::YtDlp, video_id, Want::Aac(want.tier()), cancel).await?;
+     |                                                                  ^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `ytm-rs` (lib) due to 1 previous error
