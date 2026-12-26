@@ -445,6 +445,25 @@ public final class AndroidBridge {
      * font size, animations off when the animator duration scale is 0, and knowing
      * when TalkBack-style touch exploration is on. Empty when unavailable.
      */
+    /**
+     * Whether the connection in use is metered — mobile data, or a hotspot the
+     * user marked metered — so streaming can take the quality picked for it
+     * (Settings › Sound). The system says so itself (NET_CAPABILITY_NOT_METERED);
+     * no network, or no answer, counts as unmetered, the quality Wi-Fi gets.
+     */
+    public static boolean networkMetered() {
+        Context ctx = context();
+        if (ctx == null || Build.VERSION.SDK_INT < 23) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || cm.getActiveNetwork() == null) return false;
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            return caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     public static String accessibilityInfo() {
         Context ctx = context();
         if (ctx == null) return "";
