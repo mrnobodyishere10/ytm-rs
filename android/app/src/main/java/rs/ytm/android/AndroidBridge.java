@@ -29,6 +29,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.webkit.CookieManager;
 import android.webkit.WebStorage;
 import android.widget.Toast;
@@ -436,6 +437,28 @@ public final class AndroidBridge {
         String port = System.getProperty("http.proxyPort");
         if (host != null && !host.isEmpty()) return host + ":" + (port == null ? "8080" : port);
         return "";
+    }
+
+    /**
+     * The phone's accessibility settings as "fontScale;animatorScale;touchExploration",
+     * so the native UI can honor them like a native app: text zoom from the system
+     * font size, animations off when the animator duration scale is 0, and knowing
+     * when TalkBack-style touch exploration is on. Empty when unavailable.
+     */
+    public static String accessibilityInfo() {
+        Context ctx = context();
+        if (ctx == null) return "";
+        try {
+            float fontScale = ctx.getResources().getConfiguration().fontScale;
+            float animator = Settings.Global.getFloat(ctx.getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            AccessibilityManager am = (AccessibilityManager)
+                    ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            boolean touch = am != null && am.isTouchExplorationEnabled();
+            return fontScale + ";" + animator + ";" + (touch ? "1" : "0");
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     // ---- microphone sample for Recognize ----
