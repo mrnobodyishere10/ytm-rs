@@ -66,6 +66,7 @@ adb exec-out screencap -p > smoke-shots/01-home.png
 # The app logs its layout facts; a phone must navigate by the bottom bar.
 grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || true
 grep -q "phone_nav true" smoke-shots/logcat.txt || fail "phone_nav is not true on a phone"
+grep -q "a11y font_scale=" smoke-shots/logcat.txt || fail "accessibility settings were not read"
 grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in logcat"
 
 # Screen size, for tap coordinates.
