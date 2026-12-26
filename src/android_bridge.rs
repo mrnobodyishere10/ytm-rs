@@ -331,6 +331,12 @@ mod imp {
         call_string("accessibilityInfo", "()Ljava/lang/String;", &[]).as_deref().and_then(super::AccessibilityInfo::parse)
     }
 
+    /// Whether the connection in use is metered (mobile data, a metered hotspot),
+    /// as Android itself reports it: streaming takes the quality picked for it.
+    pub fn network_metered() -> bool {
+        call_bool("networkMetered", "()Z", &[])
+    }
+
     pub fn set_playback(title: &str, artist: &str, album: &str, cover: &str, playing: bool, position_ms: i64, duration_ms: i64) {
         let encoded = format!(
             "{title}\u{1f}{artist}\u{1f}{album}\u{1f}{cover}\u{1f}{}\u{1f}{position_ms}\u{1f}{duration_ms}",
@@ -523,6 +529,9 @@ mod imp {
     }
     pub fn accessibility_info() -> Option<super::AccessibilityInfo> {
         None
+    }
+    pub fn network_metered() -> bool {
+        false
     }
     pub fn set_playback(_title: &str, _artist: &str, _album: &str, _cover: &str, _playing: bool, _position_ms: i64, _duration_ms: i64) {}
     pub fn stop_playback() {}
