@@ -218,7 +218,7 @@ fn make(e: &Export, dest: Dest, name: &str) -> Done {
     let picked = match dest {
         Dest::Clipboard | Dest::Pictures => None,
         Dest::Pick => {
-            let mut dialog = rfd::FileDialog::new().set_title(tr!("recap-save-as")).add_filter("PNG", &["png"]).set_file_name(name);
+            let mut dialog = crate::rfd::FileDialog::new().set_title(tr!("recap-save-as")).add_filter("PNG", &["png"]).set_file_name(name);
             if let Some(dir) = pictures_dir() {
                 dialog = dialog.set_directory(dir);
             }

@@ -328,7 +328,7 @@ mod imp {
     }
 
     pub fn accessibility_info() -> Option<super::AccessibilityInfo> {
-        super::AccessibilityInfo::parse(&call_string("accessibilityInfo", "()Ljava/lang/String;", &[]))
+        call_string("accessibilityInfo", "()Ljava/lang/String;", &[]).as_deref().and_then(super::AccessibilityInfo::parse)
     }
 
     pub fn set_playback(title: &str, artist: &str, album: &str, cover: &str, playing: bool, position_ms: i64, duration_ms: i64) {
