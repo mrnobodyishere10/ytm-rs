@@ -2755,18 +2755,19 @@ impl eframe::App for App {
         // The phone's accessibility settings, honored like a native app's: the
         // system font size zooms the UI once at launch, and animations turned
         // off system-wide stay off whatever the in-app speed says.
-        if cfg!(target_os = "android") && self.a11y.is_none() {
-            if let Some(info) = crate::android_bridge::accessibility_info() {
-                self.a11y_zoom = info.zoom();
-                if self.a11y_zoom != 1.0 {
-                    ctx.set_zoom_factor(ctx.zoom_factor() * self.a11y_zoom);
-                }
-                log::info!(
-                    "a11y font_scale={} animator={} touch_exploration={} zoom={}",
-                    info.font_scale, info.animator_scale, info.touch_exploration, self.a11y_zoom
-                );
-                self.a11y = Some(info);
+        if cfg!(target_os = "android")
+            && self.a11y.is_none()
+            && let Some(info) = crate::android_bridge::accessibility_info()
+        {
+            self.a11y_zoom = info.zoom();
+            if self.a11y_zoom != 1.0 {
+                ctx.set_zoom_factor(ctx.zoom_factor() * self.a11y_zoom);
             }
+            log::info!(
+                "a11y font_scale={} animator={} touch_exploration={} zoom={}",
+                info.font_scale, info.animator_scale, info.touch_exploration, self.a11y_zoom
+            );
+            self.a11y = Some(info);
         }
         // Before anything is timed this frame: toasts and the recognize window expire here.
         let anim_speed = if self.a11y.is_some_and(|a| a.reduce_motion()) { theme::ANIM_OFF } else { self.anim_speed };
