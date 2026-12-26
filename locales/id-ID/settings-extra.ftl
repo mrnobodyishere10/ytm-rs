@@ -25,6 +25,7 @@ extra-shortcuts-focused = Hanya saat jendela ini di depan
 extra-shortcuts-focused-desc = Saat aplikasi lain di depan, aplikasi itu yang menerima tombol ini. Tampilkan atau sembunyikan jendela tetap berfungsi.
 themes-installed = Terpasang
 themes-remove = Hapus
+themes-update-available = Pembaruan tersedia
 themes-import = Impor file tema
 themes-top = Tema teratas dari komunitas
 themes-browse = Jelajahi semua tema
@@ -36,6 +37,16 @@ themes-by-and-downloads = oleh { $name } · { $downloads }
 themes-link-install = Pasang tema ini
 themes-applied = Tema { $name } diterapkan
 themes-installed-toast = { $name } terpasang
+themes-updated = { $name } sudah terbaru
+themes-updated-several =
+    { $count ->
+       *[other] { $count } tema sudah terbaru
+    }
+themes-update-failed = Tidak dapat memperbarui { $name }. { $reason }
+themes-update-failed-several =
+    { $count ->
+       *[other] Tidak dapat memperbarui { $count } tema. { $reason }
+    }
 themes-removed = { $name } dihapus
 themes-remove-failed = Tidak dapat menghapus { $name }
 themes-already-included = { $name } sudah disertakan
@@ -45,3 +56,12 @@ themes-failed-not-found = Tema itu tidak ditemukan. Mungkin sudah dihapus.
 themes-failed-newer = Tema ini memerlukan versi Aeri yang lebih baru.
 themes-failed-invalid = Itu bukan file tema yang valid.
 themes-failed-save = Tidak dapat menyimpan tema.
+
+extra-android-a11y-font = Ukuran font sistem
+extra-android-a11y-font-desc = Aeri mengikuti pengaturan ukuran font HP, jadi teks sistem yang lebih besar membuat seluruh tampilan lebih besar. Ubah di Pengaturan Android › Aksesibilitas.
+extra-android-a11y-motion = Animasi sistem
+extra-android-a11y-motion-desc = Bila animasi dimatikan di pengaturan aksesibilitas Android, transisi Aeri ikut mati.
+extra-android-a11y-talkback = Jelajah sentuh
+extra-android-a11y-talkback-desc = Apakah jelajah sentuh gaya TalkBack menyala. Dukungan pembaca layar penuh masih dibangun.
+extra-android-a11y-on = Menyala
+extra-android-a11y-off = Mati

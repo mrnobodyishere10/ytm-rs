@@ -79,3 +79,12 @@ extra-android-shortcuts-desc = On Android the headset and Bluetooth buttons, the
 extra-android-renderer = Drawing
 extra-android-renderer-desc = Android draws with OpenGL ES. There is no second renderer to switch to here; video decoding follows the device.
 extra-android-auto-mini-desc = Enter picture-in-picture when you leave Aeri while a song is playing.
+
+extra-android-a11y-font = System font size
+extra-android-a11y-font-desc = Aeri follows the phone's font size setting, so larger system text makes the whole interface larger. Change it in Android Settings › Accessibility.
+extra-android-a11y-motion = System animations
+extra-android-a11y-motion-desc = When animations are turned off in Android's accessibility settings, Aeri's transitions stay off too.
+extra-android-a11y-talkback = Touch exploration
+extra-android-a11y-talkback-desc = Whether TalkBack-style touch exploration is on. Full screen-reader support is still being built.
+extra-android-a11y-on = On
+extra-android-a11y-off = Off
