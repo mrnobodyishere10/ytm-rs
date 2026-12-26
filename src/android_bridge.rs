@@ -327,6 +327,10 @@ mod imp {
         call_string("systemProxy", "()Ljava/lang/String;", &[]).filter(|s| !s.is_empty())
     }
 
+    pub fn accessibility_info() -> Option<super::AccessibilityInfo> {
+        super::AccessibilityInfo::parse(&call_string("accessibilityInfo", "()Ljava/lang/String;", &[]))
+    }
+
     pub fn set_playback(title: &str, artist: &str, album: &str, cover: &str, playing: bool, position_ms: i64, duration_ms: i64) {
         let encoded = format!(
             "{title}\u{1f}{artist}\u{1f}{album}\u{1f}{cover}\u{1f}{}\u{1f}{position_ms}\u{1f}{duration_ms}",
@@ -517,6 +521,9 @@ mod imp {
     pub fn system_proxy() -> Option<String> {
         None
     }
+    pub fn accessibility_info() -> Option<super::AccessibilityInfo> {
+        None
+    }
     pub fn set_playback(_title: &str, _artist: &str, _album: &str, _cover: &str, _playing: bool, _position_ms: i64, _duration_ms: i64) {}
     pub fn stop_playback() {}
     pub fn acquire_multicast() -> bool {
@@ -571,6 +578,70 @@ mod imp {
     }
     pub fn install_apk(_path: &std::path::Path) -> bool {
         false
+    }
+}
+
+
+/// The phone's accessibility settings, read through the Java bridge so the UI
+/// honors them like a native app's would.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessibilityInfo {
+    /// System font size scale (1.0 is the phone's default).
+    pub font_scale: f32,
+    /// Animator duration scale; 0 means the listener turned animations off.
+    pub animator_scale: f32,
+    /// TalkBack-style touch exploration is on.
+    pub touch_exploration: bool,
+}
+
+impl AccessibilityInfo {
+    /// Parse the bridge's "fontScale;animatorScale;touchExploration".
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(';');
+        let font_scale: f32 = parts.next()?.trim().parse().ok()?;
+        let animator_scale: f32 = parts.next()?.trim().parse().ok()?;
+        let touch_exploration = parts.next()?.trim() == "1";
+        if !(font_scale.is_finite() && animator_scale.is_finite()) {
+            return None;
+        }
+        Some(Self { font_scale, animator_scale, touch_exploration })
+    }
+
+    /// The UI zoom the system font size asks for. Below-default sizes keep the
+    /// app's own layout (shrinking touch targets helps nobody), and the top is
+    /// capped where a phone layout still fits its bottom navigation.
+    pub fn zoom(&self) -> f32 {
+        self.font_scale.clamp(1.0, 1.6)
+    }
+
+    /// Whether the listener turned animations off system-wide.
+    pub fn reduce_motion(&self) -> bool {
+        self.animator_scale <= 0.0
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::AccessibilityInfo;
+
+    #[test]
+    fn parses_the_bridge_string() {
+        let info = AccessibilityInfo::parse("1.3;0.0;1").unwrap();
+        assert_eq!(info.font_scale, 1.3);
+        assert!(info.reduce_motion());
+        assert!(info.touch_exploration);
+        assert_eq!(AccessibilityInfo::parse(""), None);
+        assert_eq!(AccessibilityInfo::parse("1.0;1.0"), None);
+        assert_eq!(AccessibilityInfo::parse("NaN;1.0;0"), None);
+    }
+
+    #[test]
+    fn zoom_follows_font_size_within_phone_limits() {
+        let at = |font_scale| AccessibilityInfo { font_scale, animator_scale: 1.0, touch_exploration: false }.zoom();
+        assert_eq!(at(0.85), 1.0);
+        assert_eq!(at(1.0), 1.0);
+        assert_eq!(at(1.3), 1.3);
+        assert_eq!(at(2.0), 1.6);
     }
 }
 
