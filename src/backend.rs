@@ -4818,6 +4818,10 @@ impl Backend {
             let next = prefetched.take();
             drop(prefetched);
             self.drop_next(next);
+            // The song playing now is reopened at the new tier by the settings
+            // page; its old stream must not be replayed from this slot, or the
+            // change would silently do nothing until the next song.
+            self.current.lock().unwrap().take();
         }
     }
 

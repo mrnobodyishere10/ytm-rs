@@ -3769,6 +3769,17 @@ fn quality_row(ui: &mut Ui, title: &str, desc: &str, now: crate::quality::Tier, 
     pick
 }
 
+/// A quality change takes hold on the song playing now, reopened where it
+/// stands — not only from the next song, which read as the setting doing
+/// nothing. A downloaded or own-source song has no stream to change, and a
+/// jam or a phone playing for this one keeps its own.
+fn reopen_at_new_quality(app: &mut App) {
+    if app.playing_track().is_some() && !app.jam.active() && !app.phone_plays() {
+        let at = app.audio.status.position();
+        app.play_current_at(at, false);
+    }
+}
+
 /// Settings › Sound.
 fn settings_sound(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-sound"), None, None, |ui| {
@@ -3781,6 +3792,7 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
         if wifi != app.stream_quality_wifi {
             app.stream_quality_wifi = wifi;
             app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+            reopen_at_new_quality(app);
         }
         if cfg!(target_os = "android") {
             divider(ui);
@@ -3788,6 +3800,7 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
             if mobile != app.stream_quality_mobile {
                 app.stream_quality_mobile = mobile;
                 app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+                reopen_at_new_quality(app);
             }
         }
         divider(ui);
@@ -6813,20 +6826,26 @@ fn setting_row_response(ui: &mut Ui, title: &str, desc: Option<&str>, control_w:
         return None;
     }
     let w = ui.available_width();
+    // On a phone's narrow column there is no room for text and control side by
+    // side: the control (a 190 pt dropdown, say) used to draw over the
+    // description. There the row stacks — text at full width, control under
+    // it — so nothing overlaps.
+    let stacked = w < 520.0;
     // A control wider than its room (a long button label, in some languages) takes
     // more, as wide as it was last frame, so the text never runs under it.
     let drawn = ui.scope_id().with(("setting-control", title));
     let control_w = control_w.max(ui.data(|d| d.get_temp::<f32>(drawn)).unwrap_or(0.0));
-    let text_w = (w - control_w - 20.0).max(200.0);
+    let text_w = if stacked { w } else { (w - control_w - 20.0).max(200.0) };
     let base = widgets::ui_base();
     let title_g = widgets::galley_based(ui, title, theme::semibold(14.5), theme::text(), text_w, base);
     // Up to three lines, and as many again for each line the description starts itself.
     let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 3 * (1 + d.matches('\n').count()), base));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
-    let h = (text_h + 26.0).max(58.0);
+    // Stacked, the control gets its own 52 pt line under the text.
+    let h = if stacked { text_h + 26.0 + 52.0 } else { (text_h + 26.0).max(58.0) };
     let (rect, row) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let top = rect.center().y - text_h / 2.0;
+    let top = if stacked { rect.top() + 13.0 } else { rect.center().y - text_h / 2.0 };
     // In a right-to-left language, the text starts at the right of its column.
     let x = |g: &egui::Galley| if base.is_some() { rect.left() + text_w - g.size().x } else { rect.left() };
     let title_pos = pos2(x(&title_g), top);
@@ -6835,7 +6854,11 @@ fn setting_row_response(ui: &mut Ui, title: &str, desc: Option<&str>, control_w:
         let desc_pos = pos2(x(&g), top + title_g.size().y + 3.0);
         widgets::galley_tipped(ui, desc_pos, g, theme::with_alpha(theme::text_dim(), fade), d);
     }
-    let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
+    let ctl = if stacked {
+        Rect::from_min_max(pos2(rect.left(), rect.bottom() - 52.0), rect.max)
+    } else {
+        Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max)
+    };
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
     control(&mut cui);
     let used = cui.min_rect().width();
