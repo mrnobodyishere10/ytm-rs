@@ -161,9 +161,14 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu
 # The app is a GameActivity (it has the on-screen keyboard): android-activity gives it its
 # AndroidApp, and eframe's own feature below makes winit use it.
 android-activity = { version = "0.6", features = ["game-activity"] }
-# Without `accesskit` (eframe has it only with GameActivity), `wayland`/`x11` and
-# `system_fonts`, which have nothing to do on Android.
-eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "links", "clipboard", "persistence", "android-game-activity"] }
+# Without `wayland`/`x11` and `system_fonts`, which have nothing to do on Android.
+# `accesskit` stays: egui's tree goes through accesskit_winit to Android's
+# AccessibilityNodeProvider, so TalkBack can explore and activate the controls.
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "links", "clipboard", "accesskit", "persistence", "android-game-activity"] }
+# egui-winit turns accesskit_winit on without its Android adapter; this direct
+# dependency is what switches that adapter on (feature unification), the same
+# accesskit_winit egui-winit itself uses. Nothing in the app calls it directly.
+accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_android", "rwh_06"] }
 android_logger = "0.15"
 # JNI calls into the Java bridge (src/android_bridge.rs). 0.21 is the version
 # android-activity 0.6 itself uses.

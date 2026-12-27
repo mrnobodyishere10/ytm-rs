@@ -3656,6 +3656,14 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // A screen reader's activation, focus or scroll request, on its way
+        // into egui: logged so a TalkBack session on a real phone leaves
+        // evidence of what it asked for (and that the request arrived).
+        for event in &raw.events {
+            if let egui::Event::AccessKitActionRequest(request) = event {
+                log::info!("a11y action requested: {request:?}");
+            }
+        }
         self.zoom = ctx.zoom_factor() / self.a11y_zoom;
         dev::dev_script(ctx, raw);
         if self.focus_mini_active

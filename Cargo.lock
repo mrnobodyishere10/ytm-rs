@@ -14,6 +14,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "accesskit_android"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "039f2421a22320d0c3ceee3f388a3bd01fe7aeb528b996c3ae34da8ad40a45d5"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "jni 0.21.1",
+ "log",
+]
+
+[[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -104,6 +116,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd4ab4437b520ff03088fbe48676a11e7d44a929535e64b31432c1073e48dbcc"
 dependencies = [
  "accesskit",
+ "accesskit_android",
  "accesskit_ios",
  "accesskit_macos",
  "accesskit_unix",
@@ -8811,6 +8824,7 @@ dependencies = [
 name = "ytm-rs"
 version = "0.5.0"
 dependencies = [
+ "accesskit_winit",
  "android-activity",
  "android_logger",
  "anyhow",

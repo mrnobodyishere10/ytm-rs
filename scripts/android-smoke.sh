@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A$EVIDENCE"
@@ -82,6 +82,29 @@ grep -q "phone_nav true" smoke-shots/logcat.txt || fail "phone_nav is not true o
 grep -q "a11y font_scale=" smoke-shots/logcat.txt || fail "accessibility settings were not read"
 grep -q "audio quality: wifi=" smoke-shots/logcat.txt || fail "audio quality settings were not read"
 grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in logcat"
+
+# TalkBack's view of the app, through the same accessibility node tree a
+# screen reader walks: the bottom navigation must be there as labelled,
+# clickable nodes, not one blank canvas. uiautomator reads that tree
+# without a screen reader running; the first dump is what asks the app
+# for its tree, so a dump that comes back without the labels is retried
+# while the tree is built, bounded like every other wait here.
+A11Y_OK=""
+for try in 1 2 3 4 5; do
+  adb shell uiautomator dump /sdcard/a11y-dump.xml >/dev/null 2>&1 || true
+  adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
+  NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
+    smoke-shots/a11y.xml | sort -u | wc -l)
+  if [ "$NAV_LABELS" -ge 4 ] && grep -q 'clickable="true"' smoke-shots/a11y.xml; then
+    A11Y_OK=1
+    break
+  fi
+  echo "a11y dump $try: $NAV_LABELS bottom-nav labels so far"
+  sleep 3
+done
+[ -n "$A11Y_OK" ] || fail "accessibility tree has no labelled bottom navigation (TalkBack would find a blank canvas)"
+echo "a11y tree: bottom navigation labelled and clickable"
+grep -oE 'content-desc="[^"]*"' smoke-shots/a11y.xml | sort | uniq -c | sort -rn | head -15 || true
 
 # Screen size, for tap coordinates.
 read -r W H <<< "$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x\([0-9]*\)/\1 \2/p')"
