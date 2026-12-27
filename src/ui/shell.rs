@@ -1153,6 +1153,7 @@ pub fn bottom_nav(app: &mut App, ui: &mut Ui, live: bool) {
         if i == 1 && resp.secondary_clicked() {
             super::recognize::toggle(app);
         } else if resp.clicked() {
+            log::info!("bottom nav item {i} tapped");
             match i {
                 0 => app.actions.push(Action::Go(Page::Home)),
                 1 => app.palette.toggle(),
