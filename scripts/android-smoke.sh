@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc|rs.ytm.android.*died|Process rs.ytm" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A$EVIDENCE"
@@ -104,7 +104,7 @@ TAP_Y=$(awk -v h="$H" -v b="$INSET_B" -v p="$PPP" \
   'BEGIN { printf "%d", h - b - 32 * p }')
 echo "tap Search at $((W * 3 / 10)),$TAP_Y (inset_b=$INSET_B ppp=$PPP)"
 TAP_INFO="screen ${W}x${H} tap $((W * 3 / 10)),$TAP_Y inset_b=$INSET_B ppp=$PPP"
-adb shell input tap $((W * 3 / 10)) "$TAP_Y"
+adb shell input swipe $((W * 3 / 10)) "$TAP_Y" $((W * 3 / 10)) "$TAP_Y" 60
 TAPS=1
 # Prove the palette itself opened, from the app's own log, before judging
 # Back against it: a changed screenshot alone could be the navigation pill
@@ -122,7 +122,7 @@ while :; do
   if [ "$WAITED" -ge 6 ] && [ "$TAPS" -lt 3 ]; then
     TAPS=$((TAPS + 1))
     echo "palette not open yet; tapping Search again ($TAPS)"
-    adb shell input tap $((W * 3 / 10)) "$TAP_Y"
+    adb shell input swipe $((W * 3 / 10)) "$TAP_Y" $((W * 3 / 10)) "$TAP_Y" 60
     WAITED=0
   fi
   if [ "$WAITED" -ge 20 ]; then

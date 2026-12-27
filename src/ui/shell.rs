@@ -1151,6 +1151,7 @@ pub fn bottom_nav(app: &mut App, ui: &mut Ui, live: bool) {
         // A long press on Search listens instead: Recognize, without hunting
         // for its button in the search box.
         if i == 1 && resp.secondary_clicked() {
+            log::info!("bottom nav item {i} secondary-clicked");
             super::recognize::toggle(app);
         } else if resp.clicked() {
             log::info!("bottom nav item {i} tapped");
