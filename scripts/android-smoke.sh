@@ -89,25 +89,56 @@ grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in log
 # clickable nodes, not one blank canvas. uiautomator reads that tree
 # without a screen reader running; the first dump is what asks the app
 # for its tree, so a dump that comes back without the labels is retried
-# while the tree is built, bounded like every other wait here.
-A11Y_OK=""
-for try in 1 2 3 4 5; do
-  DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
-  echo "a11y dump $try said: $DUMP_OUT"
-  adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
-  NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
-    smoke-shots/a11y.xml | sort -u | wc -l)
-  if [ "$NAV_LABELS" -ge 4 ] && grep -q 'clickable="true"' smoke-shots/a11y.xml; then
-    A11Y_OK=1
-    break
-  fi
-  echo "a11y dump $try: $NAV_LABELS bottom-nav labels so far"
+# while the tree is built, bounded like every other wait here. A dump
+# can also come back "null root node" while the window has no
+# accessibility focus yet, so the app's window focus is waited for
+# first, and if the tree still does not show, TalkBack itself (present
+# on the emulator image) is switched on for a second round of dumps
+# and off again before any tap: a real screen reader connected is the
+# state this proof is about anyway.
+FOCUS_WAITED=0
+while :; do
+  FOCUS=$(adb shell dumpsys window windows 2>/dev/null | grep -m1 "mCurrentFocus" || true)
+  case "$FOCUS" in *rs.ytm.android*) break ;; esac
+  [ "$FOCUS_WAITED" -ge 30 ] && break
   sleep 3
+  FOCUS_WAITED=$((FOCUS_WAITED + 3))
 done
+echo "window focus after ~${FOCUS_WAITED}s: ${FOCUS:-unknown}"
+a11y_dump_round() {
+  for try in 1 2 3 4 5 6; do
+    DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
+    echo "a11y dump $try said: $DUMP_OUT"
+    adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
+    NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
+      smoke-shots/a11y.xml | sort -u | wc -l)
+    if [ "$NAV_LABELS" -ge 4 ] && grep -q 'clickable="true"' smoke-shots/a11y.xml; then
+      A11Y_OK=1
+      return 0
+    fi
+    echo "a11y dump $try: $NAV_LABELS bottom-nav labels so far"
+    sleep 4
+  done
+  return 1
+}
+A11Y_OK=""
+a11y_dump_round || true
+if [ -z "$A11Y_OK" ]; then
+  echo "no tree without a screen reader; switching TalkBack on and dumping again"
+  adb shell settings put secure enabled_accessibility_services \
+    com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService || true
+  adb shell settings put secure accessibility_enabled 1 || true
+  sleep 8
+  adb exec-out screencap -p > smoke-shots/01b-talkback.png || true
+  a11y_dump_round || true
+  adb shell settings put secure enabled_accessibility_services "" || true
+  adb shell settings put secure accessibility_enabled 0 || true
+  sleep 3
+fi
 if [ -z "$A11Y_OK" ]; then
   # What the dump actually held, so the failure says whether the tree was
   # empty, unlabelled, or never dumped at all.
-  A11Y_INFO="a11y dump said: ${DUMP_OUT:-} talkback=$(adb shell pm list packages 2>/dev/null | grep -i talkback | tr '\n' ' ')"
+  A11Y_INFO="a11y dump said: ${DUMP_OUT:-} focus=${FOCUS:-unknown} talkback=$(adb shell pm list packages 2>/dev/null | grep -i talkback | tr '\n' ' ')"
   A11Y_INFO="$A11Y_INFO bytes=$(wc -c < smoke-shots/a11y.xml) nodes=$(grep -c '<node' smoke-shots/a11y.xml || true)"
   A11Y_INFO="$A11Y_INFO descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
   A11Y_INFO="$A11Y_INFO texts=$(grep -oE ' text="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
