@@ -15,6 +15,7 @@ mod raster;
 mod recap;
 mod renderer;
 mod rtss;
+mod aerilink;
 mod airplay;
 #[allow(dead_code)]
 mod android_bridge;
