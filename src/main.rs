@@ -325,6 +325,11 @@ fn app_main(#[cfg(target_os = "android")] android_app: android_activity::Android
                 if let Some(c) = CTX.get() {
                     c.request_repaint();
                 }
+                // On Android a repaint request alone may not rouse the event
+                // loop while backgrounded; without this the audio thread's
+                // track-ended wake sat unhandled and the queue stopped at the
+                // end of a song until the app was opened again.
+                android_bridge::wake_app();
             };
             // Java events (Back, media buttons, deep links) wake a frame at
             // once instead of waiting for one an idle app never draws.

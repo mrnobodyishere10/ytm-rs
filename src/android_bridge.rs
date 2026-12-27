@@ -30,6 +30,17 @@ mod imp {
         *WAKE.lock().unwrap() = Some(wake);
     }
 
+    /// Rouse the native event loop itself, for wakes that did not come through
+    /// Java: the audio thread's track-ended, the backend's answers. A repaint
+    /// request alone does not necessarily wake winit's Android loop while the
+    /// activity is backgrounded, so a song that ended with the app put away
+    /// sat silent until it was opened again — the next song never started.
+    pub fn wake_app() {
+        if let Some(waker) = APP_WAKER.lock().unwrap().as_ref() {
+            waker.wake();
+        }
+    }
+
     /// `AndroidBridge.nativeWake`: an event was just queued in Java.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_rs_ytm_android_AndroidBridge_nativeWake(
@@ -488,6 +499,7 @@ mod imp {
         Vec::new()
     }
     pub fn set_wake(_wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}
+    pub fn wake_app() {}
     pub fn open_url(_url: &str) -> bool {
         false
     }

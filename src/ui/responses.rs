@@ -158,6 +158,7 @@ impl App {
                     }
                 }
                 AudioEvent::Finished { generation } if generation == self.generation => {
+                    log::info!("playback: song finished, advancing the queue");
                     self.left_at_end();
                     if self.repeats_one() {
                         self.play_current();
@@ -190,7 +191,10 @@ impl App {
                 }
                 AudioEvent::Ending { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
-                AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
+                AudioEvent::GaplessAdvanced { generation } => {
+                    log::info!("playback: gapless advance to the next song");
+                    self.on_gapless_advanced(generation);
+                }
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),
