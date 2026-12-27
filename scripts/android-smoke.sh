@@ -91,7 +91,24 @@ TAP_Y=$(awk -v h="$H" -v b="$INSET_B" -v p="$PPP" \
   'BEGIN { printf "%d", h - b - 32 * p }')
 echo "tap Search at $((W * 3 / 10)),$TAP_Y (inset_b=$INSET_B ppp=$PPP)"
 adb shell input tap $((W * 3 / 10)) "$TAP_Y"
-sleep 4
+# Prove the palette itself opened, from the app's own log, before judging
+# Back against it: a changed screenshot alone could be the navigation pill
+# travelling, and then "Back did not close the palette" would blame Back
+# for a palette that was never there.
+WAITED=0
+while :; do
+  sleep 2
+  WAITED=$((WAITED + 2))
+  adb logcat -d > smoke-shots/logcat.txt
+  grep -q "palette opened" smoke-shots/logcat.txt && break
+  if [ "$WAITED" -ge 20 ]; then
+    adb exec-out screencap -p > smoke-shots/02-palette.png
+    dump_logcat
+    fail "tapping Search in the bottom navigation did not open the palette"
+  fi
+done
+echo "palette opened after ~${WAITED}s"
+sleep 2
 adb exec-out screencap -p > smoke-shots/02-palette.png
 cmp -s smoke-shots/01-home.png smoke-shots/02-palette.png \
   && fail "tapping Search in the bottom navigation changed nothing"
@@ -124,6 +141,8 @@ while :; do
   fi
 done
 echo "palette closed by Back after $BACKS press(es)"
+grep -q "palette closed" smoke-shots/logcat.txt \
+  || fail "Back was handled with the palette open but the palette did not close"
 adb exec-out screencap -p > smoke-shots/03-after-back.png
 grep -E "back pressed|back handled|keyboard dismissed|ime visible|surrendering" smoke-shots/logcat.txt || true
 cmp -s smoke-shots/02-palette.png smoke-shots/03-after-back.png \

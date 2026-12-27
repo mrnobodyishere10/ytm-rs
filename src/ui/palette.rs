@@ -240,6 +240,7 @@ impl Palette {
     /// bottom navigation's Search item opens it this way.
     pub(super) fn open(&mut self) {
         if !self.open {
+            log::info!("palette opened");
             self.open = true;
             self.query.clear();
             self.selected = 0;
@@ -256,6 +257,9 @@ impl Palette {
     }
 
     pub(super) fn close(&mut self) {
+        if self.open {
+            log::info!("palette closed");
+        }
         self.open = false;
     }
 

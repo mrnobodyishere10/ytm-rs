@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -140,6 +141,27 @@ public class MainActivity extends GameActivity {
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         AndroidBridge.onRequestPermissionsResult(requestCode, grantResults);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // A Back *key* (button navigation, a hardware keyboard, an emulator's
+        // injected KEYCODE_BACK) is consumed by GameActivity's native input
+        // handling before it can reach the OnBackPressedDispatcher, so Rust
+        // never heard it: the palette stayed open however often Back was
+        // pressed, with no "back pressed" in the log at all. A predictive
+        // Back gesture sends no key event and still arrives through the
+        // dispatcher callback above, so taking the key here cannot double
+        // it. While the keyboard is up, leave the key alone: Android spends
+        // that Back dismissing the keyboard, ime:hidden tells Rust, and the
+        // next Back is the app's.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !imeWasVisible) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                AndroidBridge.enqueue("back");
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
