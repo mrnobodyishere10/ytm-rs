@@ -4350,7 +4350,7 @@ impl Backend {
             // the audio's kept answer too, on purpose: reused, it would list no videos. (The
             // TV player's never does.)
             self.ytdlp_runs.forget_ytdlp(video_id);
-            self.resolve_from(Source::YtDlp, video_id, Want::Aac(want.tier()), cancel).await?;
+            self.resolve_from(Source::YtDlp, video_id, Want::Aac(crate::quality::Tier::Highest), cancel).await?;
             // Never the list as it is: its URLs may be another account's or exit's.
             pick(listed().ok_or_else(|| anyhow::anyhow!("the videos it listed can't be used: the account, proxy exit or clock changed, or a URL has no usable expiry time"))?)
         };
