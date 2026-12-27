@@ -608,14 +608,11 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
         ui.add_space(space);
         let details = [info.full(), Some(info.origin_label())].into_iter().flatten().collect::<Vec<_>>().join("\n");
         let pill = quality_pill(ui, &label, compact).on_hover_text(format!("{details}\n{}", crate::tr!("ui-audio-more")));
-        if pill.clicked() {
-            // Straight to the quality choice itself (Settings › Sound & quality,
-            // where it now stands first), not a detour through Song info.
-            app.settings_query.clear();
-            app.settings_tab = super::pages::SettingsTab::Sound;
-            app.settings_page = true;
-            app.go(super::Page::Settings);
-        }
+        // The choice itself, right here — not a detour through Settings.
+        widgets::menu_popup(&pill).align(egui::RectAlign::TOP_END).show(|ui| {
+            widgets::menu_body(ui, 256.0);
+            audio_quality_rows(app, ui);
+        });
         focused |= pill.has_focus();
     }
     (ui.min_rect().width(), focused)
@@ -697,8 +694,7 @@ pub(super) fn quality_badge_width(app: &App, ui: &Ui, track: &crate::model::Trac
 
 /// The pill beside a song's name, its top left at `at`: the compact size, drawn for Now
 /// playing's dark backdrop (`dark`) or the glass of the player bar and the mini player.
-/// A click opens the playing song's Song info, as the header's does: the listed track can be
-/// a different upload.
+/// A click opens the audio quality choice, as the header pill's does.
 pub(super) fn quality_badge_at(app: &mut App, ui: &mut Ui, at: egui::Pos2, track: &crate::model::Track, dark: bool) {
     let Some(info) = badge_info(app.quality_badge, app.stream_info_for(&track.id)) else { return };
     let Some(label) = info.short() else { return };
@@ -707,11 +703,11 @@ pub(super) fn quality_badge_at(app: &mut App, ui: &mut Ui, at: egui::Pos2, track
     paint_pill(ui, rect, &resp, &label, quality_pill_font(true).0, dark);
     let details = [info.full(), Some(info.origin_label())].into_iter().flatten().collect::<Vec<_>>().join("\n");
     let resp = resp.on_hover_text(format!("{details}\n{}", crate::tr!("ui-audio-more")));
-    if resp.clicked()
-        && let Some(t) = app.playing_track().cloned()
-    {
-        app.actions.push(Action::SongInfo(t));
-    }
+    // The quality choice itself, wherever the pill stands.
+    widgets::menu_popup(&resp).align(egui::RectAlign::TOP_END).show(|ui| {
+        widgets::menu_body(ui, 256.0);
+        audio_quality_rows(app, ui);
+    });
 }
 
 /// Where now playing's side panel is in sliding in or out.
@@ -2201,6 +2197,64 @@ fn quality_rows(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// The audio quality choice in Now playing itself: the tiers for the connection in
+/// use now (Wi-Fi, or mobile data where Android reports it metered), the picked one
+/// accented and checked. Picking another reopens the song playing where it stands at
+/// the new quality, as Settings does; the full settings (downloads and the other
+/// connection) are one row below. Shown in the ⋯ menu and from the quality pill.
+fn audio_quality_rows(app: &mut App, ui: &mut Ui) {
+    let metered = crate::android_bridge::network_metered();
+    let now = if metered { app.stream_quality_mobile } else { app.stream_quality_wifi };
+    menu_caption(ui, crate::tr!("player-audio-quality"));
+    if cfg!(target_os = "android") {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let note = if metered { crate::tr!("player-audio-quality-on-mobile") } else { crate::tr!("player-audio-quality-on-wifi") };
+        ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, note, theme::regular(12.0), theme::text_dim());
+    }
+    let accent = app.accent_color();
+    for tier in crate::quality::Tier::ALL {
+        if audio_tier_row(ui, super::pages::tier_label(tier), tier == now, accent) && tier != now {
+            if metered {
+                app.stream_quality_mobile = tier;
+            } else {
+                app.stream_quality_wifi = tier;
+            }
+            app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+            super::pages::reopen_at_new_quality(app);
+            ui.close();
+        }
+    }
+    menu_divider(ui);
+    if super::pages::option_row(ui, crate::tr!("player-audio-quality-all"), false).clicked() {
+        app.settings_query.clear();
+        app.settings_tab = super::pages::SettingsTab::Sound;
+        app.settings_page = true;
+        app.go(super::Page::Settings);
+        ui.close();
+    }
+}
+
+/// One audio tier in a menu: a finger's target on a phone, the picked one filled
+/// with the accent and checked, like the Settings cards. `true`: clicked.
+fn audio_tier_row(ui: &mut Ui, label: &str, selected: bool, accent: Color32) -> bool {
+    let height = if cfg!(target_os = "android") { 48.0 } else { 38.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    if selected {
+        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::with_alpha(accent, 0.20));
+        ui.painter().rect_stroke(rect, theme::menu_item_radius(), egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+    } else if h > 0.0 {
+        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.08 * h));
+    }
+    let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
+    widgets::text_at(ui, pos2(rect.left() + 12.0, rect.center().y - 9.0), label, font, theme::text(), rect.right() - 44.0 - rect.left());
+    if selected {
+        widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), icon::CHECK, 16.0, accent);
+    }
+    resp.clicked()
+}
+
 /// While a video is on its way, or can't be shown: its own thumbnail in its place, the
 /// whole 16:9 of it, sharp once YouTube's biggest one has loaded.
 pub(super) fn video_placeholder(ui: &Ui, picture: Rect, track: &crate::model::Track, radius: f32) {
@@ -2820,6 +2874,8 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
             quality_rows(app, ui);
             menu_divider(ui);
         }
+        audio_quality_rows(app, ui);
+        menu_divider(ui);
         // Not in a jam: pausing would pause everyone in it.
         if !app.jam.active() {
             sleep_row(app, ui);

@@ -3706,7 +3706,7 @@ fn settings_content(app: &mut App, ui: &mut Ui) {
 }
 
 /// A quality tier's name, with about the bitrate it takes.
-fn tier_label(tier: crate::quality::Tier) -> &'static str {
+pub(super) fn tier_label(tier: crate::quality::Tier) -> &'static str {
     use crate::quality::Tier;
     match tier {
         Tier::Highest => tr!("settings-quality-highest"),
@@ -3773,7 +3773,7 @@ fn quality_row(ui: &mut Ui, title: &str, desc: &str, now: crate::quality::Tier, 
 /// stands — not only from the next song, which read as the setting doing
 /// nothing. A downloaded or own-source song has no stream to change, and a
 /// jam or a phone playing for this one keeps its own.
-fn reopen_at_new_quality(app: &mut App) {
+pub(super) fn reopen_at_new_quality(app: &mut App) {
     if app.playing_track().is_some() && !app.jam.active() && !app.phone_plays() {
         let at = app.audio.status.position();
         app.play_current_at(at, false);
