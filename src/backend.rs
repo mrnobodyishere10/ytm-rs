@@ -3995,8 +3995,8 @@ impl Backend {
             let (dir, song, for_video, folder) = (&dir, &song, for_video.clone(), folder.clone());
             async move {
                 let (part, looked) = own_file(dir, &t.id, song, &found).await?;
-                let (track, cover) = self.as_saved(t).await;
-                keep_own(part, looked, format, self.download_tier().mp3_kbps(), track, cover, for_video, folder).await
+                let saved = self.as_saved(t).await;
+                keep_own(part, looked, format, self.download_tier().mp3_kbps(), saved, for_video, folder).await
             }
         };
         download_from(&self.refusals, &t.id, &song, &sources::for_download(), stopped, keep).await
@@ -5468,7 +5468,8 @@ async fn own_file(dir: &std::path::Path, video_id: &str, song: &crate::sources::
 /// downloads are set to MP3 and it isn't one, converted to that as YouTube's audio is,
 /// from the file to a file beside it (`mp3::encode_mp3_file`), never whole in memory.
 /// (Opus, which only the app's own decoder plays, and from memory, is a few megabytes.)
-async fn keep_own(part: Removed, looked: stream::Looked, format: crate::downloads::FileFormat, mp3_kbps: u32, track: Track, cover: Option<Vec<u8>>, for_video: Option<String>, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<PathBuf> {
+async fn keep_own(part: Removed, looked: stream::Looked, format: crate::downloads::FileFormat, mp3_kbps: u32, saved: (Track, Option<Vec<u8>>), for_video: Option<String>, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<PathBuf> {
+    let (track, cover) = saved;
     let duration_ms = looked.duration.map_or(0, |d| d.as_millis() as u64);
     let original = part.0.clone();
     if format == crate::downloads::FileFormat::Mp3 && looked.codec == crate::quality::Codec::Opus {

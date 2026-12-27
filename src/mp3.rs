@@ -4,9 +4,9 @@
 
 use rodio::Source;
 
-/// The constant bitrate a download quality tier encodes at is `quality::Tier::mp3_kbps`:
-/// a little above what the source stream carries, so the second lossy step costs as
-/// little as it can, and smaller where the listener asked for smaller downloads.
+// The constant bitrate a download quality tier encodes at is `quality::Tier::mp3_kbps`:
+// a little above what the source stream carries, so the second lossy step costs as
+// little as it can, and smaller where the listener asked for smaller downloads.
 
 /// Samples handed to the encoder at a time: 8 frames of stereo, a whole number of samples
 /// for any channel count up to 6.
