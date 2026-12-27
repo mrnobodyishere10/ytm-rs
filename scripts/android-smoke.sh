@@ -16,7 +16,7 @@ fail() {
     EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
-  echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A$EVIDENCE"
+  echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A${A11Y_INFO:-}%0A$EVIDENCE"
   exit 1
 }
 
@@ -102,7 +102,17 @@ for try in 1 2 3 4 5; do
   echo "a11y dump $try: $NAV_LABELS bottom-nav labels so far"
   sleep 3
 done
-[ -n "$A11Y_OK" ] || fail "accessibility tree has no labelled bottom navigation (TalkBack would find a blank canvas)"
+if [ -z "$A11Y_OK" ]; then
+  # What the dump actually held, so the failure says whether the tree was
+  # empty, unlabelled, or never dumped at all.
+  A11Y_INFO="a11y dump bytes=$(wc -c < smoke-shots/a11y.xml) nodes=$(grep -c '<node' smoke-shots/a11y.xml || true)"
+  A11Y_INFO="$A11Y_INFO descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
+  A11Y_INFO="$A11Y_INFO texts=$(grep -oE ' text="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
+  A11Y_INFO="$A11Y_INFO classes=$(grep -oE 'class="[^"]+"' smoke-shots/a11y.xml | sort | uniq -c | sort -rn | head -6 | tr '\n' ' ')"
+  echo "$A11Y_INFO"
+  adb shell dumpsys accessibility 2>/dev/null | grep -iE "ytm|service|window" | head -20 || true
+  fail "accessibility tree has no labelled bottom navigation (TalkBack would find a blank canvas)"
+fi
 echo "a11y tree: bottom navigation labelled and clickable"
 grep -oE 'content-desc="[^"]*"' smoke-shots/a11y.xml | sort | uniq -c | sort -rn | head -15 || true
 
