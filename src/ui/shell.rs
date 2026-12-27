@@ -2052,8 +2052,11 @@ pub(super) fn tempo_parts(t: Tempo) -> impl Iterator<Item = String> {
 /// while the song plays with a sound of its own. Opens sliders for them.
 fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
     let jam = app.jam.active();
-    let changed = !jam && app.tempo_changed();
-    let own = app.song_sound.is_own();
+    let unused = super::pages::tempo_unused(jam, app.phone_plays());
+    let changed = unused.is_none() && app.tempo_changed();
+    let remembered = app.song_sound.is_own();
+    // In a jam the song's equalizer is still heard.
+    let own = remembered && !app.phone_plays();
     let name = crate::tr!("settings-playback-speed");
     let resp = named(ui.interact(r, ui.scope_id().with("tempo"), Sense::click()), name)
         .on_hover_ui(|ui| {
@@ -2088,14 +2091,14 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
         widgets::menu_body(ui, 248.0);
         let pad = 10.0;
         ui.add_space(6.0);
-        if jam {
+        if let Some(why) = unused {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.add(egui::Label::new(egui::RichText::new(p::tempo_in_jam()).font(theme::regular(12.5)).color(theme::text_dim())).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(why).font(theme::regular(12.5)).color(theme::text_dim())).wrap());
             });
             ui.add_space(6.0);
         }
-        ui.add_enabled_ui(!jam, |ui| {
+        ui.add_enabled_ui(unused.is_none(), |ui| {
             let now = app.sound().tempo;
             for pair in Vibe::ALL.chunks(2) {
                 card_chips(ui, pair, |v| (v.label(), v.tempo(now) == now), |v| app.set_tempo(v.tempo(now)));
@@ -2118,7 +2121,7 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             card_chips(ui, &crate::audio::reverb::RoomSize::ALL, |room| (room.label(), room == now), |room| app.reverb_room = room);
             widgets::menu_divider(ui);
             ui.add_enabled_ui(app.current().is_some(), |ui| {
-                let mut on = own;
+                let mut on = remembered;
                 if p::switch_row(ui, icon::MUSIC, &mut on, crate::tr!("player-remember-song"), None).changed() {
                     app.set_song_remembered(on);
                 }
@@ -2659,7 +2662,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let show_dislike = app.rating_settings.player_button;
     let song_tail = if show_dislike { 116.0 } else { 80.0 };
     // A disliked song keeps its red thumb: it's all that shows it, and the menu can't take it back.
-    let disliked = show_dislike && app.playing_track().is_some_and(|t| app.ratings.get(&t.id) == Some(crate::ytm::SongRating::Dislike));
+    let disliked = show_dislike && app.heard_disliked();
     let title_w = |room: f32| (row.width() * 0.3 - 110.0).max(80.0).min(room).max(10.0);
     // How wide the longer of the title and byline really is, buttons excluded: without the
     // album that follows the artists (see below), and with it when they leave room for some.
@@ -3141,13 +3144,23 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     }
     // Where the music plays: network speakers' kind, its name saying which, lit only while
     // the music goes (or is on its way) to them. Not found yet, or let go of while nothing
-    // plays, they're only what's picked.
+    // plays, they're only what's picked. A phone that plays, or is about to, comes before both.
     if fold < 1 {
+        use super::aerilink::PhoneIs;
+        let phone = app.phone_place();
         let kind = app.destination.kind();
-        let mut lit = false;
-        let name = match kind {
-            None => crate::tr!("settings-output-device").to_owned(),
-            Some(_) => {
+        let mut lit = phone.is_some();
+        let name = match (&phone, kind) {
+            (Some(p), _) => {
+                let to = p.name.as_str();
+                match p.is {
+                    PhoneIs::Coming => crate::tr!("settings-connecting-to", name = to),
+                    PhoneIs::Reconnecting => crate::tr!("settings-link-reconnecting-to", name = to),
+                    PhoneIs::Place | PhoneIs::NotIt => crate::tr!("settings-playing-on", name = to),
+                }
+            }
+            (None, None) => crate::tr!("settings-output-device").to_owned(),
+            (None, Some(_)) => {
                 use crate::audio::RemoteState;
                 let to = super::pages::destination_label(app);
                 let to = to.as_str();
@@ -3165,7 +3178,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
         };
-        let out = right_btn(ui, kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), &name, lit);
+        // The icon font has no phone: it's drawn over a button whose own icon is a character
+        // that shows nothing. The same button, so that the menu opened from it stays open.
+        const BLANK: char = '\u{200b}';
+        let glyph = if phone.is_some() { BLANK } else { kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon) };
+        let out = right_btn(ui, glyph, &name, lit);
+        if phone.is_some() {
+            super::pages::phone_icon(ui, out.rect.center(), size, theme::with_alpha(theme::text(), bar_rest));
+        }
         let opened = out.clicked();
         let popup = widgets::menu_popup(&out).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
         super::pages::play_on_menu(app, opened, popup, 320.0);
@@ -3238,9 +3258,16 @@ pub fn unmute_id() -> egui::Id {
     egui::Id::unique("unmute")
 }
 
-/// What volume normalization does to the song playing, for its setting. None while it's off.
+/// Whether a phone plays the music, so that nothing of its sound is this computer's.
+pub(super) fn on_phone(app: &App) -> bool {
+    use super::aerilink::PhoneIs;
+    app.phone_place().is_some_and(|p| matches!(p.is, PhoneIs::Place | PhoneIs::Reconnecting))
+}
+
+/// What volume normalization does to the song playing, for its setting. None while it's off,
+/// or a phone plays.
 pub(super) fn normalization_note(app: &App) -> Option<String> {
-    if app.normalize == crate::audio::Normalize::Off {
+    if app.normalize == crate::audio::Normalize::Off || on_phone(app) {
         return None;
     }
     Some(match app.audio.normalization() {
@@ -3523,27 +3550,45 @@ fn playing_from(app: &mut App, ui: &mut Ui) {
 
 /// Up next's scroll area, for `n` songs and `extra` space among them. A new current song
 /// (`at`: its index and id), or a new queue, brings it to the top of the list, as far as the
-/// list can scroll.
+/// list can scroll. After a drop (see `queue_dropped`) the list stays where it is.
 fn queue_area(ui: &Ui, salt: &str, at: (Option<usize>, Option<String>), n: usize, extra: f32) -> egui::ScrollArea {
     let area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);
     let shown = egui::Id::unique(("queue-at", salt));
+    // Taken whether or not the place changed: it's for the drop just made, not a later one.
+    let dropped = ui.data_mut(|d| d.remove_temp::<Option<String>>(queue_dropped_id(salt)));
     if ui.data(|d| d.get_temp::<(Option<usize>, Option<String>)>(shown)).as_ref() == Some(&at) {
         return area;
     }
     let (h, view) = (widgets::row_height(ui), ui.available_height());
     let row = at.0.unwrap_or(0) as f32 * h;
+    let stay = dropped.is_some_and(|id| id == at.1);
     ui.data_mut(|d| d.insert_temp(shown, at));
+    if stay {
+        return area;
+    }
     // Past the last song it would spring back up.
     area.vertical_scroll_offset(row.min(n as f32 * h + extra - view).max(0.0))
+}
+
+/// A song was let go in Up next while `playing` (its id) plays. The drop is done before the
+/// list is next built, and may give that song another place: the list stays put for it then.
+fn queue_dropped(ui: &Ui, salt: &str, playing: Option<String>) {
+    ui.data_mut(|d| d.insert_temp(queue_dropped_id(salt), playing));
+}
+
+fn queue_dropped_id(salt: &str) -> egui::Id {
+    egui::Id::unique(("queue-dropped", salt))
 }
 
 /// Room under the last song for the pick bar.
 const PICK_BAR_ROOM: f32 = 64.0;
 
 /// The chips over a radio's songs, in one row that scrolls sideways: each puts another mix
-/// in the place of the radio songs to come. Not for a jam's guest, whose queue is the host's.
+/// in the place of the radio songs to come. Not for a jam's guest, whose queue is the host's,
+/// nor while a phone plays, whose queue is its own.
 fn radio_chips(app: &mut App, ui: &mut Ui, pad: f32, salt: &str) {
-    if app.queue.chips.is_empty() || app.jam.guest() {
+    let theirs = app.jam.guest() || app.phone_plays();
+    if app.queue.chips_shown(theirs).is_empty() {
         return;
     }
     ui.add_space(6.0);
@@ -3613,9 +3658,9 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         let (queue_state, liked, acts, has_current, drag, picked_click) = (&app.queue, &app.liked, &mut app.actions, app.queue.index.is_some(), &mut app.row_drag, &mut picked_click);
         let queue = &queue_state.entries;
         let dur_w = widgets::list_dur_w(queue.iter().map(|e| &e.track));
-        // Songs can be dragged into another order, those played too, as in YouTube Music's
-        // queue, and songs dragged in from other lists land where they're let go; in a jam,
-        // by the host. Not while picking: the picks go by place, so nothing moves.
+        // Songs can be dragged into another order, those played and the one playing too, and
+        // songs dragged in from other lists land where they're let go; in a jam, by the host.
+        // Not while picking: the picks go by place, so nothing moves.
         let (list, movable) = (egui::Id::unique(("queue", salt)), !app.jam.guest());
         let gap = if has_current { q.current_gap } else { 0.0 };
         // The songs below the current one are `gap` lower.
@@ -3624,7 +3669,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             let entry = &queue[i];
             let t = &entry.track;
             let current = i == start && has_current;
-            if movable && !picking && !current {
+            if movable && !picking {
                 row_drag::grip_entry(ui, drag, list, i, entry);
             }
             let queue_remove = (!current && drag.is_none() && !picking).then_some(i);
@@ -3649,10 +3694,13 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             }
         });
         let rows = row_drag::Rows { top, first: 0, lowest: 0, end: queue.len(), accent, spaced: (gap > 0.0).then_some((start, gap)) };
+        let playing = || queue_state.current().map(|t| t.id.clone());
         if let Some(d) = row_drag::feedback(ui, drag, list, rows) {
+            queue_dropped(ui, salt, playing());
             acts.push(Action::QueueMove { from: d.from, gap: d.gap, id: d.id, entry: d.entry });
         }
         if movable && let Some((gap, track)) = row_drag::receive(ui, drag, list, rows) {
+            queue_dropped(ui, salt, playing());
             acts.push(Action::QueueInsert { gap, track });
         }
         // Room under the last song for the pick bar, so it scrolls clear of the bar.
@@ -3942,20 +3990,29 @@ mod tests {
     /// Up next with `n` songs, a frame for each current song in `playing`: the scroll offset
     /// each frame drew its rows at, in rows.
     fn queue_offsets(n: usize, playing: &[usize]) -> Vec<f32> {
+        let frames: Vec<_> = playing.iter().map(|&i| (i, i, false)).collect();
+        queue_offsets_dropping(n, &frames)
+    }
+
+    /// The same, a frame for each (place, song, whether a song is dropped in the list).
+    fn queue_offsets_dropping(n: usize, frames: &[(usize, usize, bool)]) -> Vec<f32> {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 600.0));
         let mut drawn = Vec::new();
-        for (frame, &i) in playing.iter().enumerate() {
+        for (frame, &(i, song, drop)) in frames.iter().enumerate() {
             let raw = egui::RawInput { screen_rect: Some(screen), time: Some(frame as f64 / 60.0), ..Default::default() };
             ctx.run_ui(raw, |ui| {
                 let h = super::widgets::row_height(ui);
-                let area = super::queue_area(ui, "test", (Some(i), Some(i.to_string())), n, 0.0);
+                let area = super::queue_area(ui, "test", (Some(i), Some(song.to_string())), n, 0.0);
                 let view = ui.cursor().top();
                 area.show(ui, |ui| {
                     drawn.push((view - ui.cursor().top()) / h);
                     super::widgets::visible_rows_gap(ui, n, i, 0.0, |ui, _| {
                         ui.allocate_space(egui::vec2(100.0, h - ui.spacing().item_spacing.y));
                     });
+                    if drop {
+                        super::queue_dropped(ui, "test", Some(song.to_string()));
+                    }
                 });
             })
             .textures_delta
@@ -3972,6 +4029,20 @@ mod tests {
         assert!(at[2] < 29.0 && at[2..].iter().all(|o| (o - at[2]).abs() < 0.01), "{at:?}");
         // Fewer songs than fit: it never moves.
         assert_eq!(queue_offsets(3, &[0, 1, 1, 2, 2]), [0.0; 5]);
+    }
+
+    /// A song dropped in Up next can give the one playing another place: the list stays where
+    /// it is. Any other change still brings the song playing to the top.
+    #[test]
+    fn up_next_stays_put_for_a_drop_only() {
+        // Song 5 plays; a drop moves it to 8, and it stays put in the frames after too.
+        assert_eq!(queue_offsets_dropping(40, &[(5, 5, false), (5, 5, true), (8, 5, false), (8, 5, false)]), [5.0; 4]);
+        // The next song after that scrolls, and so does the same song elsewhere without a drop.
+        assert_eq!(queue_offsets_dropping(40, &[(5, 5, true), (8, 5, false), (9, 9, false), (2, 9, false)]), [5.0, 5.0, 9.0, 2.0]);
+        // The drop left the song playing where it was: what changes later isn't its doing.
+        assert_eq!(queue_offsets_dropping(40, &[(5, 5, true), (5, 5, false), (8, 5, false)]), [5.0, 5.0, 8.0]);
+        // Another song started just as one was dropped.
+        assert_eq!(queue_offsets_dropping(40, &[(5, 5, true), (6, 6, false)]), [5.0, 6.0]);
     }
 
     /// Up next starts at its own width; saved, it stays between its narrowest and widest.
