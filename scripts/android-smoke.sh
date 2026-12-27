@@ -7,7 +7,18 @@
 set -u
 mkdir -p smoke-shots
 
-fail() { echo "SMOKE FAIL: $1"; exit 1; }
+fail() {
+  echo "SMOKE FAIL: $1"
+  # The same evidence as a workflow annotation: job logs need auth to read
+  # back, annotations do not, so a failure stays diagnosable from outside.
+  EVIDENCE=""
+  if [ -f smoke-shots/logcat.txt ]; then
+    EVIDENCE=$(grep -E "android layout:|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL" \
+      smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+  fi
+  echo "::error title=SMOKE FAIL::$1%0A$EVIDENCE"
+  exit 1
+}
 
 # On failure, print the evidence that is actually in the buffer: the lines
 # about this app first, then the raw tail, so a death with no app lines at
