@@ -8801,13 +8801,13 @@ mod own_source_tests {
 
         api.sign_out();
         assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "another account's prefetch was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
-        hq.store(false, Ordering::Relaxed);
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium));
+        wifi.store(1, Ordering::Relaxed);
         assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch in the old quality was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium));
         backup.store(true, Ordering::Relaxed);
         assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch for the old stream was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium));
         generation.store(2, Ordering::Relaxed);
         assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&wifi, &mobile, &backup, &music_premium)), asked, "a prefetch from before a skip was kept");
 

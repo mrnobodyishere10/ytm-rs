@@ -232,7 +232,7 @@ mod tests {
     fn a_24_khz_song_is_encoded_at_48_khz_256_kbps() {
         use rodio::Source;
         let tone: Vec<f32> = (0..24_000).flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / 24_000.0).sin() * 0.5; 2]).collect();
-        let mp3 = super::encode(tone.into_iter(), 2, 24_000).unwrap();
+        let mp3 = super::encode(tone.into_iter(), 2, 24_000, 256).unwrap();
         // MPEG-1 Layer III, 256 kbps, 48 kHz.
         assert_eq!((mp3[0], mp3[1] & 0xfe, mp3[2] >> 4, (mp3[2] >> 2) & 3), (0xff, 0xfa, 0b1101, 0b01));
         assert_eq!(&mp3[36..40], b"Info");

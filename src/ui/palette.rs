@@ -634,6 +634,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 p.keyboard_dismissed = false;
                 edit.request_focus();
             } else if edit.has_focus() {
+                log::info!("android: palette surrendering text focus after keyboard dismissal");
                 edit.surrender_focus();
             }
         } else if !edit.has_focus() {

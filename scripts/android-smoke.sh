@@ -98,20 +98,34 @@ cmp -s smoke-shots/01-home.png smoke-shots/02-palette.png \
 
 # Let the app go idle, then Back: it must close the palette without needing
 # a touch to wake a frame first. The palette's text box raises the keyboard,
-# and Android spends the first Back dismissing that, so a second Back is
-# still the same assertion: Back, not a touch, closes the palette.
+# and Android spends the first Back dismissing that, so Back is pressed
+# again while the log shows the keyboard took it and no Back has reached
+# the app yet. The assertion is the log's own evidence, not a screenshot
+# guess: a Back handled with the palette open, and the palette gone after.
 sleep 6
-adb shell input keyevent KEYCODE_BACK
-sleep 4
-adb exec-out screencap -p > smoke-shots/03-after-first-back.png
-# Always the second Back: the first may only have dismissed the keyboard
-# (the screenshot changes, yet the palette is still open), and when the
-# first already closed the palette the second lands at the root, where one
-# Back only offers Escape. Either way the palette must be gone at the end.
-adb shell input keyevent KEYCODE_BACK
-sleep 4
+BACKS=0
+WAITED=0
+while :; do
+  adb shell input keyevent KEYCODE_BACK
+  BACKS=$((BACKS + 1))
+  sleep 4
+  adb logcat -d > smoke-shots/logcat.txt
+  if grep -q "back handled, palette open: true" smoke-shots/logcat.txt; then
+    break
+  fi
+  # No Back reached the app: either the keyboard spent it (then the next
+  # Back is the app's) or delivery is slow. Bounded, and every press is
+  # still only Back — no touch wakes the app for it.
+  if [ "$BACKS" -ge 4 ]; then
+    adb exec-out screencap -p > smoke-shots/03-after-back.png
+    grep -E "back pressed|back handled|keyboard dismissed|ime visible|surrendering" smoke-shots/logcat.txt || true
+    dump_logcat
+    fail "Back from idle did not close the palette (no back handled with palette open after $BACKS presses)"
+  fi
+done
+echo "palette closed by Back after $BACKS press(es)"
 adb exec-out screencap -p > smoke-shots/03-after-back.png
-adb logcat -d | grep -E "back pressed|back handled|keyboard dismissed" || true
+grep -E "back pressed|back handled|keyboard dismissed|ime visible|surrendering" smoke-shots/logcat.txt || true
 cmp -s smoke-shots/02-palette.png smoke-shots/03-after-back.png \
   && fail "Back from idle did not close the palette"
 

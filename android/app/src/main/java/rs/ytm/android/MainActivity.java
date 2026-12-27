@@ -87,6 +87,9 @@ public class MainActivity extends GameActivity {
             // the keyboard straight back, and Back would never reach the app.
             boolean imeVisible = Build.VERSION.SDK_INT >= 30
                     && insets.isVisible(WindowInsets.Type.ime());
+            if (imeVisible != imeWasVisible) {
+                android.util.Log.i("ytm-rs", "ime visible: " + imeVisible);
+            }
             if (imeWasVisible && !imeVisible) {
                 AndroidBridge.enqueue("ime:hidden");
             }
