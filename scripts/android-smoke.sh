@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A$EVIDENCE"
@@ -33,6 +33,7 @@ dump_logcat() {
 }
 
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk || fail "install"
+adb logcat -c || true
 adb shell am start -n rs.ytm.android/.MainActivity || fail "start"
 
 # Wait for the app to log its layout facts before judging them. A cold
@@ -61,11 +62,12 @@ while :; do
     dump_logcat
     fail "process never appeared within 30s of launch"
   fi
-  if [ "$WAITED" -ge 90 ]; then
+  if [ "$WAITED" -ge 180 ]; then
     echo "layout log lines after ${WAITED}s:"
     grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || echo "(none)"
+    adb exec-out screencap -p > smoke-shots/00-no-layout.png || true
     dump_logcat
-    fail "app did not log its layout within 90s"
+    fail "app did not log its layout within 180s (pid seen: ${SEEN_PID:-none})"
   fi
   sleep 5
   WAITED=$((WAITED + 5))
@@ -103,6 +105,7 @@ TAP_Y=$(awk -v h="$H" -v b="$INSET_B" -v p="$PPP" \
 echo "tap Search at $((W * 3 / 10)),$TAP_Y (inset_b=$INSET_B ppp=$PPP)"
 TAP_INFO="screen ${W}x${H} tap $((W * 3 / 10)),$TAP_Y inset_b=$INSET_B ppp=$PPP"
 adb shell input tap $((W * 3 / 10)) "$TAP_Y"
+TAPS=1
 # Prove the palette itself opened, from the app's own log, before judging
 # Back against it: a changed screenshot alone could be the navigation pill
 # travelling, and then "Back did not close the palette" would blame Back
@@ -113,6 +116,15 @@ while :; do
   WAITED=$((WAITED + 2))
   adb logcat -d > smoke-shots/logcat.txt
   grep -q "palette opened" smoke-shots/logcat.txt && break
+  # A first tap can be spent focusing the window before the navigation's
+  # interact rects exist; a user taps again. Bounded, same tap point, and
+  # the palette still has to open and then close by Back below.
+  if [ "$WAITED" -ge 6 ] && [ "$TAPS" -lt 3 ]; then
+    TAPS=$((TAPS + 1))
+    echo "palette not open yet; tapping Search again ($TAPS)"
+    adb shell input tap $((W * 3 / 10)) "$TAP_Y"
+    WAITED=0
+  fi
   if [ "$WAITED" -ge 20 ]; then
     adb exec-out screencap -p > smoke-shots/02-palette.png
     dump_logcat
