@@ -134,7 +134,7 @@ settings-ratings-hold-to-remove = Hold to remove like
 
 ## Sound
 
-settings-sound = Sound
+settings-sound = Sound & quality
 settings-volume-normalization = Volume normalization
 settings-logarithmic-volume = Logarithmic volume
 settings-logarithmic-volume-desc = Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels.
@@ -148,7 +148,7 @@ settings-stream-quality-desc = The quality songs stream at, from the next song. 
 settings-stream-quality-mobile = Streaming quality on mobile data
 settings-stream-quality-mobile-desc = The quality songs stream at on a metered connection — mobile data, or a hotspot marked metered — from the next song. Data saver uses about a third of the data of High.
 settings-download-quality = Download quality
-settings-download-quality-desc = The quality downloads are saved at, from the next download, in the file format above. Highest is 256 kbps for accounts with YouTube Premium. MP3 downloads are encoded at 256, 192, 128 or 96 kbps to match.
+settings-download-quality-desc = The quality downloads are saved at, from the next download, in the file format picked below. Highest is 256 kbps for accounts with YouTube Premium. MP3 downloads are encoded at 256, 192, 128 or 96 kbps to match.
 settings-quality-highest = Highest · 256 kbps
 settings-quality-high = High · 128 kbps
 settings-quality-medium = Medium · 70 kbps

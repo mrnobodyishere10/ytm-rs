@@ -3716,28 +3716,81 @@ fn tier_label(tier: crate::quality::Tier) -> &'static str {
     }
 }
 
-/// One streaming/download quality row: the tier picked from a menu. The tier it
-/// ends on, for the caller to keep and hand to the backend.
-fn quality_row(ui: &mut Ui, title: &str, desc: &str, now: crate::quality::Tier) -> crate::quality::Tier {
+/// One streaming/download quality choice, laid out so it cannot be missed on a
+/// phone: the title and what it means at full width, then every tier as its own
+/// big tappable card (two across on a phone, four on a wide window), the picked
+/// one filled with the accent and checked. It used to be a 190 pt dropdown in a
+/// side-by-side row, which on a narrow column overlapped its own description and
+/// hid the tiers behind a tap; listeners reported the choice was nowhere to be
+/// seen. The tier it ends on, for the caller to keep and hand to the backend.
+fn quality_row(ui: &mut Ui, title: &str, desc: &str, now: crate::quality::Tier, accent: Color32) -> crate::quality::Tier {
     let mut pick = now;
-    setting_row(ui, title, Some(desc), |ui| {
-        let btn = dropdown_button(ui, tier_label(now), 190.0, title);
-        widgets::menu_popup(&btn).show(|ui| {
-            widgets::menu_body(ui, 190.0);
-            for tier in crate::quality::Tier::ALL {
-                if option_row(ui, tier_label(tier), tier == now).clicked() {
-                    pick = tier;
-                    ui.close();
-                }
-            }
-        });
-    });
+    if !filter_show(ui, &format!("{title} {desc}")) {
+        return pick;
+    }
+    ui.add_space(13.0);
+    ui.label(RichText::new(title).font(theme::semibold(15.0)).color(theme::text()));
+    ui.add_space(3.0);
+    ui.label(RichText::new(desc).font(theme::regular(12.5)).color(theme::text_dim()));
+    ui.add_space(10.0);
+    let w = ui.available_width();
+    let cols = if w >= 560.0 { 4 } else { 2 };
+    let gap = 8.0;
+    let chip_w = (w - gap * (cols - 1) as f32) / cols as f32;
+    let chip_h = if cfg!(target_os = "android") { 52.0 } else { 44.0 };
+    let rows = crate::quality::Tier::ALL.len().div_ceil(cols);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, rows as f32 * chip_h + (rows - 1) as f32 * gap), Sense::hover());
+    for (i, tier) in crate::quality::Tier::ALL.into_iter().enumerate() {
+        let at = pos2(rect.left() + (i % cols) as f32 * (chip_w + gap), rect.top() + (i / cols) as f32 * (chip_h + gap));
+        let chip = Rect::from_min_size(at, vec2(chip_w, chip_h));
+        let resp = named(ui.interact(chip, ui.scope_id().with((title, tier.key())), Sense::click()), tier_label(tier))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let selected = tier == now;
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        if selected {
+            ui.painter().rect_filled(chip, theme::corner(12.0), theme::with_alpha(accent, 0.20));
+            ui.painter().rect_stroke(chip, theme::corner(12.0), egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+        } else {
+            ui.painter().rect_filled(chip, theme::corner(12.0), theme::glass(0.06 + 0.05 * h));
+        }
+        let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
+        let label = tier_label(tier);
+        let room = chip.width() - if selected { 44.0 } else { 24.0 };
+        let galley = widgets::galley_based(ui, label, font, Color32::PLACEHOLDER, room, widgets::ui_base());
+        ui.painter().galley(pos2(chip.left() + 14.0, chip.center().y - galley.size().y / 2.0), galley, theme::text());
+        if selected {
+            widgets::icon_at(ui, pos2(chip.right() - 18.0, chip.center().y), icon::CHECK, 16.0, accent);
+        }
+        if resp.clicked() {
+            pick = tier;
+        }
+    }
+    ui.add_space(13.0);
     pick
 }
 
 /// Settings › Sound.
 fn settings_sound(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-sound"), None, None, |ui| {
+        // Streaming quality first, where a listener looking for it lands: picked
+        // for Wi-Fi and for mobile data separately, the connection in use when a
+        // song starts says which one it takes.
+        let accent = app.accent_color();
+        let wifi_title = if cfg!(target_os = "android") { tr!("settings-stream-quality-wifi") } else { tr!("settings-stream-quality") };
+        let wifi = quality_row(ui, wifi_title, tr!("settings-stream-quality-desc"), app.stream_quality_wifi, accent);
+        if wifi != app.stream_quality_wifi {
+            app.stream_quality_wifi = wifi;
+            app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+        }
+        if cfg!(target_os = "android") {
+            divider(ui);
+            let mobile = quality_row(ui, tr!("settings-stream-quality-mobile"), tr!("settings-stream-quality-mobile-desc"), app.stream_quality_mobile, accent);
+            if mobile != app.stream_quality_mobile {
+                app.stream_quality_mobile = mobile;
+                app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
+            }
+        }
+        divider(ui);
         let desc = normalization_desc(app);
         setting_row(ui, tr!("settings-volume-normalization"), Some(&desc), |ui| {
             use crate::audio::Normalize;
@@ -3779,23 +3832,6 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
                 app.audio.set_pause_fade(app.pause_fade);
             }
         });
-        divider(ui);
-        // Streaming quality, picked for Wi-Fi and for mobile data separately: the
-        // connection in use when a song starts says which one it takes.
-        let wifi_title = if cfg!(target_os = "android") { tr!("settings-stream-quality-wifi") } else { tr!("settings-stream-quality") };
-        let wifi = quality_row(ui, wifi_title, tr!("settings-stream-quality-desc"), app.stream_quality_wifi);
-        if wifi != app.stream_quality_wifi {
-            app.stream_quality_wifi = wifi;
-            app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
-        }
-        if cfg!(target_os = "android") {
-            divider(ui);
-            let mobile = quality_row(ui, tr!("settings-stream-quality-mobile"), tr!("settings-stream-quality-mobile-desc"), app.stream_quality_mobile);
-            if mobile != app.stream_quality_mobile {
-                app.stream_quality_mobile = mobile;
-                app.backend.set_stream_quality(app.stream_quality_wifi, app.stream_quality_mobile);
-            }
-        }
         divider(ui);
         stereo_settings(app, ui);
         divider(ui);
@@ -3885,6 +3921,14 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
 /// Settings › Downloads.
 fn settings_downloads(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-downloads"), None, Some(tr!("settings-downloads-note")), |ui| {
+        // Download quality first, not buried under the folder and format rows.
+        let accent = app.accent_color();
+        let download = quality_row(ui, tr!("settings-download-quality"), tr!("settings-download-quality-desc"), app.download_quality, accent);
+        if download != app.download_quality {
+            app.download_quality = download;
+            app.backend.set_download_quality(download);
+        }
+        divider(ui);
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {
             if pill(ui, tr!("settings-change"), None, false).clicked() {
@@ -3979,12 +4023,6 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        divider(ui);
-        let download = quality_row(ui, tr!("settings-download-quality"), tr!("settings-download-quality-desc"), app.download_quality);
-        if download != app.download_quality {
-            app.download_quality = download;
-            app.backend.set_download_quality(download);
-        }
         if now == FileFormat::Opus {
             divider(ui);
             let label = |only: bool| if only { tr!("settings-no-opus-skip") } else { tr!("settings-no-opus-aac") };

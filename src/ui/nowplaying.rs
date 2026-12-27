@@ -591,7 +591,7 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
     focused |= up.has_focus() || rel.has_focus() || lyr.inner.has_focus() || com.is_some_and(|c| c.has_focus());
     // Sing, left of Lyrics: songs with lyrics or not.
     focused |= super::sing::chip(app, ui, compact);
-    // Leftmost, and quieter than the tabs: what the audio playing is. A click opens Song info.
+    // Leftmost, and quieter than the tabs: what the audio playing is. A click opens the quality settings.
     // Left out where the window is too narrow for it beside the Song/Video switch (Song
     // info's Audio row still says it). The layout is where everything ends up slid out,
     // so this doesn't change as they slide.
@@ -609,7 +609,12 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
         let details = [info.full(), Some(info.origin_label())].into_iter().flatten().collect::<Vec<_>>().join("\n");
         let pill = quality_pill(ui, &label, compact).on_hover_text(format!("{details}\n{}", crate::tr!("ui-audio-more")));
         if pill.clicked() {
-            app.actions.push(Action::SongInfo(t));
+            // Straight to the quality choice itself (Settings › Sound & quality,
+            // where it now stands first), not a detour through Song info.
+            app.settings_query.clear();
+            app.settings_tab = super::pages::SettingsTab::Sound;
+            app.settings_page = true;
+            app.go(super::Page::Settings);
         }
         focused |= pill.has_focus();
     }

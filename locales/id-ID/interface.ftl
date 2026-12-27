@@ -38,7 +38,7 @@ ui-audio-origin-cached = Stream YouTube Music, disimpan di disk
 ui-audio-origin-cached-premium = Stream Premium, disimpan di disk
 # $name: what one of the listener's own audio sources calls itself.
 ui-audio-origin-source = Dari { $name }
-ui-audio-more = Klik untuk info lagu
+ui-audio-more = Ketuk untuk mengubah kualitas
 ui-duration = Durasi
 ui-duration-seconds = { $seconds } dtk
 ui-duration-minutes = { $minutes } mnt

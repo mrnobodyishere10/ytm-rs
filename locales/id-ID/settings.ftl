@@ -131,7 +131,7 @@ settings-ratings-hold-to-remove = Tahan untuk menghapus suka
 
 ## Sound
 
-settings-sound = Suara
+settings-sound = Suara & kualitas
 settings-volume-normalization = Normalisasi volume
 settings-logarithmic-volume = Volume logaritmik
 settings-logarithmic-volume-desc = Kurva penggeser volume disesuaikan dengan persepsi pendengaran manusia terhadap kenyaringan suara, sehingga tingkat volume rendah tidak menumpuk di beberapa piksel pertama.
@@ -145,7 +145,7 @@ settings-stream-quality-desc = Kualitas lagu saat streaming, berlaku mulai lagu 
 settings-stream-quality-mobile = Kualitas streaming di data seluler
 settings-stream-quality-mobile-desc = Kualitas lagu saat streaming di koneksi meteran — data seluler, atau hotspot yang ditandai meteran — berlaku mulai lagu berikutnya. Hemat data memakai sekitar sepertiga data dari Tinggi.
 settings-download-quality = Kualitas unduhan
-settings-download-quality-desc = Kualitas unduhan yang disimpan, berlaku mulai unduhan berikutnya, dalam format file di atas. Tertinggi adalah 256 kbps untuk akun YouTube Premium. Unduhan MP3 dikodekan pada 256, 192, 128, atau 96 kbps menyesuaikan.
+settings-download-quality-desc = Kualitas unduhan yang disimpan, berlaku mulai unduhan berikutnya, dalam format file yang dipilih di bawah. Tertinggi adalah 256 kbps untuk akun YouTube Premium. Unduhan MP3 dikodekan pada 256, 192, 128, atau 96 kbps menyesuaikan.
 settings-quality-highest = Tertinggi · 256 kbps
 settings-quality-high = Tinggi · 128 kbps
 settings-quality-medium = Sedang · 70 kbps
