@@ -80,6 +80,7 @@ adb exec-out screencap -p > smoke-shots/01-home.png
 grep -E "android layout:|safe-area insets" smoke-shots/logcat.txt || true
 grep -q "phone_nav true" smoke-shots/logcat.txt || fail "phone_nav is not true on a phone"
 grep -q "a11y font_scale=" smoke-shots/logcat.txt || fail "accessibility settings were not read"
+grep -q "a11y tree enabled" smoke-shots/logcat.txt || fail "accessibility tree was not enabled"
 grep -q "audio quality: wifi=" smoke-shots/logcat.txt || fail "audio quality settings were not read"
 grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in logcat"
 
@@ -91,7 +92,8 @@ grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in log
 # while the tree is built, bounded like every other wait here.
 A11Y_OK=""
 for try in 1 2 3 4 5; do
-  adb shell uiautomator dump /sdcard/a11y-dump.xml >/dev/null 2>&1 || true
+  DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
+  echo "a11y dump $try said: $DUMP_OUT"
   adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
   NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
     smoke-shots/a11y.xml | sort -u | wc -l)
@@ -105,7 +107,8 @@ done
 if [ -z "$A11Y_OK" ]; then
   # What the dump actually held, so the failure says whether the tree was
   # empty, unlabelled, or never dumped at all.
-  A11Y_INFO="a11y dump bytes=$(wc -c < smoke-shots/a11y.xml) nodes=$(grep -c '<node' smoke-shots/a11y.xml || true)"
+  A11Y_INFO="a11y dump said: ${DUMP_OUT:-} talkback=$(adb shell pm list packages 2>/dev/null | grep -i talkback | tr '\n' ' ')"
+  A11Y_INFO="$A11Y_INFO bytes=$(wc -c < smoke-shots/a11y.xml) nodes=$(grep -c '<node' smoke-shots/a11y.xml || true)"
   A11Y_INFO="$A11Y_INFO descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
   A11Y_INFO="$A11Y_INFO texts=$(grep -oE ' text="[^"]+"' smoke-shots/a11y.xml | head -8 | tr '\n' ' ')"
   A11Y_INFO="$A11Y_INFO classes=$(grep -oE 'class="[^"]+"' smoke-shots/a11y.xml | sort | uniq -c | sort -rn | head -6 | tr '\n' ' ')"

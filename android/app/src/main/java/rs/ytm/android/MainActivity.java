@@ -35,12 +35,36 @@ public class MainActivity extends GameActivity {
         AndroidBridge.init(this);
         handleIntent(getIntent());
         super.onCreate(savedInstanceState);
+        markSurfaceImportantForAccessibility();
         applySafeAreaInsets();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 AndroidBridge.enqueue("back");
             }
         });
+    }
+
+    /**
+     * The AccessKit adapter injects its AccessibilityNodeProvider into
+     * GameActivity's surface view; the framework only walks into a view it
+     * considers important for accessibility, and a bare SurfaceView is not
+     * one by default. Mark the content subtree so TalkBack reaches the
+     * provider and finds the controls instead of one blank canvas.
+     */
+    private void markSurfaceImportantForAccessibility() {
+        View content = findViewById(android.R.id.content);
+        if (content == null) content = getWindow().getDecorView();
+        markImportant(content);
+    }
+
+    private void markImportant(View view) {
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                markImportant(group.getChildAt(i));
+            }
+        }
     }
 
     /**

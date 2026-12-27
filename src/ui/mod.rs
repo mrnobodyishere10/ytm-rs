@@ -2843,6 +2843,12 @@ impl eframe::App for App {
                 info.font_scale, info.animator_scale, info.touch_exploration, self.a11y_zoom
             );
             self.a11y = Some(info);
+            // Build the accessibility tree from the first frame on, rather
+            // than waiting for a screen reader to ask: the adapter only
+            // forwards updates while a service is connected, and a tree
+            // that already exists is what its first query should find.
+            ctx.enable_accesskit();
+            log::info!("a11y tree enabled");
         }
         // Before anything is timed this frame: toasts and the recognize window expire here.
         let anim_speed = if self.a11y.is_some_and(|a| a.reduce_motion()) { theme::ANIM_OFF } else { self.anim_speed };
