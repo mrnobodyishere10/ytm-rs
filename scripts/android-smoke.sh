@@ -151,9 +151,24 @@ PYEOF
       sleep 3
       continue
     fi
-    NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
-      smoke-shots/a11y.xml | sort -u | wc -l)
-    if [ "$NAV_LABELS" -ge 4 ] && grep -q 'clickable="true"' smoke-shots/a11y.xml; then
+    # Run #107: the dump held all five nav labels as Button nodes, but
+    # AccessKit virtual views report clickable="false" in uiautomator
+    # dumps, so the old clickable grep failed a working tree. Count a
+    # nav label as actionable when its node is a Button/ToggleButton
+    # class or clickable -- the same evidence TalkBack acts on.
+    NAV_LABELS=$(python3 - <<'PYEOF2'
+import re
+xml = open("smoke-shots/a11y.xml", encoding="utf-8", errors="replace").read()
+nav = {"Home","Beranda","Search","Cari","Library","Koleksi","Downloads","Unduhan","Settings","Pengaturan"}
+found = set()
+for node in re.findall(r"<node[^>]*>", xml):
+    m = re.search(r'content-desc="([^"]*)"', node)
+    if m and m.group(1) in nav and ('clickable="true"' in node or 'class="android.widget.Button"' in node or 'class="android.widget.ToggleButton"' in node):
+        found.add(m.group(1))
+print(len(found))
+PYEOF2
+)
+    if [ "$NAV_LABELS" -ge 4 ]; then
       A11Y_OK=1
       return 0
     fi
