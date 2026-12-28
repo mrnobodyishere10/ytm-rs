@@ -437,7 +437,7 @@ adb shell run-as rs.ytm.android mkdir -p files/data || fail "run-as data dir (de
 adb exec-in run-as rs.ytm.android sh -c 'cat > files/data/downloads.json' \
   < smoke-shots/downloads.json || fail "seed downloads.json into the data dir"
 adb logcat -c || true
-adb shell am start -a android.intent.action.VIEW -d "aeri://shortcut/downloads" -p rs.ytm.android || fail "open downloads shortcut"
+adb shell am start -n rs.ytm.android/.MainActivity || fail "relaunch for the playback test"
 WAITED=0
 while :; do
   sleep 3
@@ -446,6 +446,10 @@ while :; do
   grep -q "android layout:" smoke-shots/logcat.txt && break
   [ "$WAITED" -ge 90 ] && { dump_logcat; fail "app did not relaunch for the playback test"; }
 done
+# Downloads in the bottom navigation (fourth of five items), the tap a
+# listener makes; the shortcut deep link is registered separately above.
+adb shell input swipe $((W * 7 / 10)) "$TAP_Y" $((W * 7 / 10)) "$TAP_Y" 60
+sleep 4
 # Tap the first song's row, located from the accessibility dump's bounds
 # (the same tree TalkBack walks), retrying while the page settles.
 TAP=""
@@ -468,7 +472,13 @@ PYEOF5
   echo "downloads dump $try: first song not listed yet"
   sleep 4
 done
-[ -n "$TAP" ] || { adb exec-out screencap -p > smoke-shots/04-downloads.png || true; dump_logcat; fail "seeded download is not listed in Library > Downloads"; }
+if [ -z "$TAP" ]; then
+  adb exec-out screencap -p > smoke-shots/04-downloads.png || true
+  TAP_INFO="downloads dump descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ') texts=$(grep -oE ' text="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ')"
+  echo "$TAP_INFO"
+  dump_logcat
+  fail "seeded download is not listed in Library > Downloads"
+fi
 echo "tapping Smoke Song One at $TAP"
 adb shell input swipe $TAP $TAP 60
 WAITED=0
