@@ -1008,12 +1008,11 @@ fn hls_variant(master: &str, master_url: &str) -> Option<HlsVariant> {
             pending = codecs.split(',').any(|c| c.trim() == "mp4a.40.2").then(|| {
                 inf.split(',').find_map(|p| p.trim().strip_prefix("BANDWIDTH=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX)
             });
-        } else if !line.is_empty() && !line.starts_with('#') {
-            if let Some(bandwidth) = pending.take()
-                && best.as_ref().is_none_or(|(b, _)| bandwidth < *b)
-            {
-                best = Some((bandwidth, line.to_owned()));
-            }
+        } else if !line.is_empty() && !line.starts_with('#')
+            && let Some(bandwidth) = pending.take()
+            && best.as_ref().is_none_or(|(b, _)| bandwidth < *b)
+        {
+            best = Some((bandwidth, line.to_owned()));
         }
     }
     let (bandwidth, uri) = best?;
