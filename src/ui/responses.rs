@@ -110,6 +110,26 @@ impl App {
                     log::info!("android: keyboard dismissed, palette open: {}", self.palette.is_open());
                     self.palette.note_keyboard_dismissed();
                 }
+                // App Shortcuts (long-press the launcher icon) and the
+                // home-screen widget's resume press.
+                "shortcut:resume" => {
+                    log::info!("android: shortcut resume");
+                    if !self.playing() {
+                        self.toggle();
+                    }
+                }
+                "shortcut:search" => {
+                    log::info!("android: shortcut search");
+                    self.palette.open();
+                }
+                "shortcut:liked" => {
+                    log::info!("android: shortcut liked");
+                    self.go(Page::Library(LibTab::Songs));
+                }
+                "shortcut:downloads" => {
+                    log::info!("android: shortcut downloads");
+                    self.go(Page::Library(LibTab::Downloads));
+                }
                 "pip:enter" | "pip:exit" | "service:started" | "service:stopped" => {
                     log::info!("android: {event}");
                 }
@@ -234,7 +254,10 @@ impl App {
                 // Seeks go the way the seek bar's do: to the host in a jam, to the start
                 // point of a song not loaded yet, and none without a length to keep them in.
                 ev => {
-                    let len = self.audio.status.duration().or(self.current().and_then(|t| t.duration).map(|d| Duration::from_secs(d as u64)));
+                    if self.is_live() {
+                        continue;
+                    }
+                    let len = self.audio.status.duration().or(self.current().and_then(|t| t.duration).filter(|&d| d > 0).map(|d| Duration::from_secs(d as u64)));
                     if let Some(len) = len
                         && let Some(at) = crate::media::seek_target(&ev, self.audio.status.position(), len)
                     {
@@ -769,11 +792,11 @@ impl App {
                 }
                 Err(e) => log::debug!("waveform {video_id}: {e}"),
             },
-            Resp::LyricsExtras { video_id, source, target, extras, generation } => {
+            Resp::LyricsExtras { video_id, source, asked_target, target, extras, generation } => {
                 // The lyrics may have been picked anew (or reset) while this was on its
                 // way, so an answer about the ones shown before is dropped.
                 if self.playing_id() == Some(video_id.as_str()) && generation == self.lyrics_extras_gen {
-                    self.lyrics_extras = Some((video_id, source, target, extras));
+                    self.lyrics_extras = Some(super::LyricsExtras { video_id, source, asked_target, target, extras });
                 }
             }
             Resp::Art { key, art } => {
@@ -800,7 +823,7 @@ impl App {
                     self.smart_seed = None;
                     if self.smart_shuffle && self.current_id() == Some(seed.as_str()) {
                         tracks.retain(|t| !self.hiding.hides(t));
-                        self.queue.mix_in(tracks);
+                        self.queue.mix_in_every(tracks, self.smart_shuffle_every as usize);
                     }
                 }
             }
@@ -1124,10 +1147,17 @@ impl App {
                 }
             }
             Resp::Credits { video_id, credits: found } => {
-                if let Some(Dialog::SongInfo { track, credits }) = &mut self.dialog
+                if let Some(Dialog::SongInfo { track, credits, .. }) = &mut self.dialog
                     && track.id == video_id
                 {
                     *credits = found.map_or(SongCredits::Failed, SongCredits::Loaded);
+                }
+            }
+            Resp::UploadDate { video_id, day } => {
+                if let Some(Dialog::SongInfo { track, uploaded, .. }) = &mut self.dialog
+                    && track.id == video_id
+                {
+                    *uploaded = day;
                 }
             }
             Resp::Collaboration(c) => {
@@ -1332,6 +1362,7 @@ impl App {
             };
             self.selection.rows = self.selection.rows.iter().filter_map(|&r| shift(r)).collect();
             self.selection.anchor = self.selection.anchor.and_then(shift);
+            self.selection.focused = self.selection.focused.and_then(shift);
         }
     }
 
@@ -1362,6 +1393,7 @@ impl App {
             let picked: HashSet<&str> = self.selection.rows.iter().filter_map(|&i| id(i)).collect();
             self.selection.rows = new.iter().enumerate().filter(|(_, t)| picked.contains(t.id.as_str())).map(|(i, _)| i).collect();
             self.selection.anchor = self.selection.anchor.and_then(id).and_then(at);
+            self.selection.focused = self.selection.focused.and_then(id).and_then(at);
         }
         self.downloads = Some(new);
     }
@@ -1595,6 +1627,7 @@ impl App {
         // this one's, which has the same id.
         self.queue_source = None;
         self.queue_list = None;
+        self.played_search = None;
         self.play_pending = None;
         self.queue_pending.clear();
         (self.link_pending, self.link_preview) = (None, None);
