@@ -481,11 +481,10 @@ def centre(node):
 for node in nodes:
     if "Smoke Song One" in node and centre(node):
         print("song", centre(node)); raise SystemExit
-if "Search songs, albums, artists" in xml:
-    for node in nodes:
-        if 'content-desc="Back"' in node and centre(node):
-            print("back", centre(node)); raise SystemExit
-    print("back"); raise SystemExit
+# The palette's nodes stay in the accessibility tree even while it is
+# closed (runs #145-#149: its Search box was in every dump, and treating
+# that as "palette open" meant Downloads was never tapped). Only the
+# song row or the Downloads item decide the next tap.
 for node in nodes:
     if 'text="Don' in node and "allow" in node and centre(node):
         print("dismiss", centre(node)); raise SystemExit
