@@ -42,6 +42,7 @@ adb shell am start -n rs.ytm.android/.MainActivity || fail "start"
 # logcat until both the layout and the safe-area insets lines appear.
 WAITED=0
 SEEN_PID=""
+RELAUNCHED=""
 while :; do
   adb logcat -d > smoke-shots/logcat.txt
   if grep -q "android layout:" smoke-shots/logcat.txt \
@@ -61,6 +62,22 @@ while :; do
   elif [ "$WAITED" -ge 30 ]; then
     dump_logcat
     fail "process never appeared within 30s of launch"
+  fi
+  # A cold emulator sometimes leaves the first process alive but never
+  # drawing (seen in runs #84/#95/#105: pid present, zero app log lines).
+  # Relaunch once, from that evidence; the layout assertion below is the
+  # same and still has to pass on the relaunched process.
+  if [ "$WAITED" -ge 90 ] && [ -z "$RELAUNCHED" ]; then
+    RELAUNCHED=1
+    echo "no layout after ${WAITED}s (pid ${SEEN_PID:-none}); relaunching once"
+    adb shell dumpsys window windows 2>/dev/null | grep -m1 "mCurrentFocus" || true
+    adb shell am force-stop rs.ytm.android || true
+    sleep 3
+    adb logcat -c || true
+    adb shell am start -n rs.ytm.android/.MainActivity || fail "relaunch start"
+    SEEN_PID=""
+    WAITED=0
+    continue
   fi
   if [ "$WAITED" -ge 180 ]; then
     echo "layout log lines after ${WAITED}s:"
