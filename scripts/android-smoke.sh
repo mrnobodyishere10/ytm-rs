@@ -461,19 +461,30 @@ TAP=""
 for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
   adb shell uiautomator dump /sdcard/a11y-dump.xml >/dev/null 2>&1 || true
   adb shell cat /sdcard/a11y-dump.xml > smoke-shots/downloads.xml 2>/dev/null || true
-  ACTION=$(python3 - <<'PYEOF5'
-import re
+  ACTION=$(W="$W" PPP="$PPP" python3 - <<'PYEOF5'
+import os, re
 xml = open("smoke-shots/downloads.xml", encoding="utf-8", errors="replace").read()
 nodes = re.findall(r"<node[^>]*>", xml)
+# Virtual-view bounds can come back in egui points, not screen pixels
+# (run #147: the Downloads tap opened the Search palette, the point
+# where a points-space x lands on the pixel screen). If the widest
+# bound is far narrower than the screen, scale by pixels-per-point.
+width = int(os.environ.get("W") or 0)
+ppp = float(os.environ.get("PPP") or 1)
+widest = max((int(m.group(1)) for m in re.finditer(r'bounds="\[\d+,\d+\]\[(\d+),\d+\]"', xml)), default=0)
+scale = ppp if width and widest and widest < width * 0.6 else 1.0
 def centre(node):
     m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
     if not m: return None
     x1, y1, x2, y2 = map(int, m.groups())
-    return f"{(x1 + x2) // 2} {(y1 + y2) // 2}"
+    return f"{round((x1 + x2) / 2 * scale)} {round((y1 + y2) / 2 * scale)}"
 for node in nodes:
     if "Smoke Song One" in node and centre(node):
         print("song", centre(node)); raise SystemExit
 if "Search songs, albums, artists" in xml:
+    for node in nodes:
+        if 'content-desc="Back"' in node and centre(node):
+            print("back", centre(node)); raise SystemExit
     print("back"); raise SystemExit
 for node in nodes:
     if 'text="Don' in node and "allow" in node and centre(node):
@@ -486,6 +497,8 @@ PYEOF5
 )
   case "$ACTION" in
     song*) TAP=${ACTION#song }; break ;;
+    back\ *) echo "downloads dump $try: search palette open, tapping its Back"
+          adb shell input swipe ${ACTION#back } ${ACTION#back } 60 ;;
     back) echo "downloads dump $try: search palette open, pressing Back"
           adb shell input keyevent 4 ;;
     dismiss*) echo "downloads dump $try: permission dialog up, tapping Don't allow"
