@@ -437,6 +437,10 @@ adb shell run-as rs.ytm.android mkdir -p files/data || fail "run-as data dir (de
 adb exec-in run-as rs.ytm.android sh -c 'cat > files/data/downloads.json' \
   < smoke-shots/downloads.json || fail "seed downloads.json into the data dir"
 adb logcat -c || true
+# The relaunch can raise the notification-permission dialog over the app
+# (run #146's dump was exactly that dialog); grant it beforehand, as a
+# listener who already allowed notifications would have it.
+adb shell pm grant rs.ytm.android android.permission.POST_NOTIFICATIONS || true
 adb shell am start -n rs.ytm.android/.MainActivity || fail "relaunch for the playback test"
 WAITED=0
 while :; do
@@ -472,6 +476,9 @@ for node in nodes:
 if "Search songs, albums, artists" in xml:
     print("back"); raise SystemExit
 for node in nodes:
+    if 'text="Don' in node and "allow" in node and centre(node):
+        print("dismiss", centre(node)); raise SystemExit
+for node in nodes:
     if 'content-desc="Downloads"' in node and centre(node):
         print("downloads", centre(node)); raise SystemExit
 print("wait")
@@ -481,6 +488,8 @@ PYEOF5
     song*) TAP=${ACTION#song }; break ;;
     back) echo "downloads dump $try: search palette open, pressing Back"
           adb shell input keyevent 4 ;;
+    dismiss*) echo "downloads dump $try: permission dialog up, tapping Don't allow"
+          adb shell input swipe ${ACTION#dismiss } ${ACTION#dismiss } 60 ;;
     downloads*) echo "downloads dump $try: tapping Downloads at ${ACTION#downloads }"
           adb shell input swipe ${ACTION#downloads } ${ACTION#downloads } 60 ;;
     *) echo "downloads dump $try: first song not listed yet" ;;
