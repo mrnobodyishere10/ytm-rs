@@ -123,8 +123,19 @@ while :; do
 done
 echo "window focus after ~${FOCUS_WAITED}s: ${FOCUS:-unknown}"
 a11y_dump_round() {
-  for try in 1 2 3 4 5 6; do
+  for try in 1 2 3 4 5 6 7 8 9 10; do
     DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
+    # Run #120: every dump said "null root node" although run #107's
+    # dump held the full labelled tree -- the window had lost
+    # accessibility focus. Bring the app to the front again and give
+    # the window time to take focus before the next dump.
+    case "$DUMP_OUT" in
+      *"null root node"*)
+        adb shell am start -n rs.ytm.android/.MainActivity >/dev/null 2>&1 || true
+        sleep 5
+        continue
+        ;;
+    esac
     echo "a11y dump $try said: $DUMP_OUT"
     adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
     # Switching TalkBack on can raise its own notification-permission
