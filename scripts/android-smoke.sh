@@ -127,6 +127,30 @@ a11y_dump_round() {
     DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
     echo "a11y dump $try said: $DUMP_OUT"
     adb shell cat /sdcard/a11y-dump.xml > smoke-shots/a11y.xml 2>/dev/null || true
+    # Switching TalkBack on can raise its own notification-permission
+    # dialog over the app (run #106: the dump held only that dialog).
+    # Dismiss it by tapping its "Don't allow" button, located from the
+    # dump's own bounds, then dump again on the next try.
+    if grep -q "send you notifications" smoke-shots/a11y.xml; then
+      echo "dismissing the TalkBack notification-permission dialog"
+      TAP=$(python3 - <<'PYEOF'
+import re
+xml = open("smoke-shots/a11y.xml", encoding="utf-8", errors="replace").read()
+for node in re.findall(r"<node[^>]*>", xml):
+    if "allow" in node.lower() and "send you" not in node.lower():
+        m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            # The last matching button is "Don't allow" (Allow comes first);
+            # keep scanning so the final value wins.
+            print((x1 + x2) // 2, (y1 + y2) // 2)
+PYEOF
+)
+      TAP=$(echo "$TAP" | tail -1)
+      [ -n "$TAP" ] && adb shell input tap $TAP || true
+      sleep 3
+      continue
+    fi
     NAV_LABELS=$(grep -oE 'content-desc="(Home|Beranda|Search|Cari|Library|Koleksi|Downloads|Unduhan|Settings|Pengaturan)"' \
       smoke-shots/a11y.xml | sort -u | wc -l)
     if [ "$NAV_LABELS" -ge 4 ] && grep -q 'clickable="true"' smoke-shots/a11y.xml; then
@@ -142,10 +166,16 @@ A11Y_OK=""
 a11y_dump_round || true
 if [ -z "$A11Y_OK" ]; then
   echo "no tree without a screen reader; switching TalkBack on and dumping again"
+  # Pre-grant its notification permission so no dialog covers the app.
+  adb shell pm grant com.google.android.marvin.talkback \
+    android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   adb shell settings put secure enabled_accessibility_services \
     com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService || true
   adb shell settings put secure accessibility_enabled 1 || true
   sleep 8
+  # TalkBack's first-run UI can take the foreground; bring the app back.
+  adb shell am start -n rs.ytm.android/.MainActivity >/dev/null 2>&1 || true
+  sleep 4
   adb exec-out screencap -p > smoke-shots/01b-talkback.png || true
   a11y_dump_round || true
   adb shell settings put secure enabled_accessibility_services "" || true
