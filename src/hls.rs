@@ -396,8 +396,8 @@ mod tests {
         proxy::init(&dir);
         let session = webmusic::Session::load(&dir).expect("a saved YouTube session");
         let http = proxy::http();
+        let solver = crate::jsc::Solver::new(&dir);
         for video_id in ["at-CzwFMJ7Y", "piSqk_okurY"] {
-            let solver = crate::jsc::Solver::new(&dir);
             let meta = ytdlp::resolve(&http, &dir, &session, &solver, video_id, ytdlp::Format::SafariHls, &|| false).await.unwrap();
             let (segments, duration_ms) = safari_playlist(&http, &meta.url, &meta.user_agent).await.unwrap();
             let (starts, urls) = segments.into_iter().unzip();

@@ -773,7 +773,7 @@ async fn head_size(http: &reqwest::Client, s: &Stream) -> anyhow::Result<u64> {
 /// embedded players first (they answer age-restricted songs the web player
 /// refuses), then the plain web and mobile-web players. `script` is whose
 /// player script solves that client's URL challenges.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 struct NativeClient {
     label: &'static str,
     name: &'static str,
@@ -785,7 +785,7 @@ struct NativeClient {
     embed: bool,
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 const NATIVE_FILE_CLIENTS: [NativeClient; 4] = [
     NativeClient { label: "tv-embedded", name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", id: "85", version: "2.0", ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", script: crate::jsc::Script::Tv, embed: true },
     NativeClient { label: "web-embedded", name: "WEB_EMBEDDED_PLAYER", id: "56", version: "1.20260707.12.00", ua: crate::webmusic::UA, script: crate::jsc::Script::Web, embed: true },
@@ -796,7 +796,7 @@ const NATIVE_FILE_CLIENTS: [NativeClient; 4] = [
 /// The HLS backup's clients: web Safari (the WEB client with a Safari user
 /// agent, as yt-dlp asks it), then mobile web, which is also answered with
 /// an HLS manifest.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 const NATIVE_HLS_CLIENTS: [NativeClient; 2] = [
     NativeClient { label: "web-safari", name: "WEB", id: "1", version: "2.20260708.00.00", ua: crate::innertube::UA, script: crate::jsc::Script::Web, embed: false },
     NativeClient { label: "mweb", name: "MWEB", id: "2", version: "2.20260708.00.00", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", script: crate::jsc::Script::Web, embed: false },
@@ -805,7 +805,7 @@ const NATIVE_HLS_CLIENTS: [NativeClient; 2] = [
 /// `resolve` on Android: ask each native client in turn until one gives a
 /// stream that opens. The last client's refusal is the answer when none do,
 /// in its words, as yt-dlp's last error line is on desktop.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(target_os = "android")]
 async fn native_resolve(http: &reqwest::Client, session: &crate::webmusic::Session, solver: &crate::jsc::Solver, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
     let clients: &[NativeClient] = match format {
         Format::SafariHls => &NATIVE_HLS_CLIENTS,
@@ -832,7 +832,7 @@ async fn native_resolve(http: &reqwest::Client, session: &crate::webmusic::Sessi
 }
 
 /// One native client's answer for `video_id`, as a `Stream`.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(target_os = "android")]
 async fn native_ask(http: &reqwest::Client, session: &crate::webmusic::Session, solver: &crate::jsc::Solver, client: &NativeClient, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
     let player = solver.player(http, client.script).await?;
     let resp = native_player(http, session, client, video_id, player.sts).await?;
@@ -884,7 +884,7 @@ async fn native_ask(http: &reqwest::Client, session: &crate::webmusic::Session, 
 }
 
 /// The signed-in `/player` call as `client`, as yt-dlp makes it.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(target_os = "android")]
 async fn native_player(http: &reqwest::Client, session: &crate::webmusic::Session, client: &NativeClient, video_id: &str, sts: u32) -> anyhow::Result<Value> {
     const ORIGIN: &str = "https://www.youtube.com";
     let req = http
@@ -906,7 +906,7 @@ async fn native_player(http: &reqwest::Client, session: &crate::webmusic::Sessio
 
 /// `sts`: the signature timestamp of the script that solves this client's
 /// challenges. An embedded player also says what it is embedded in.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn native_body(client: &NativeClient, visitor: Option<&str>, video_id: &str, sts: u32) -> Value {
     let mut context = serde_json::json!({"client": {
         "clientName": client.name,
@@ -931,7 +931,7 @@ fn native_body(client: &NativeClient, visitor: Option<&str>, video_id: &str, sts
 }
 
 /// `resp` if the client will play the song; otherwise its refusal, in its words.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn native_playable(resp: &Value) -> anyhow::Result<()> {
     let status = &resp["playabilityStatus"];
     if status["status"] == "OK" {
@@ -944,7 +944,7 @@ fn native_playable(resp: &Value) -> anyhow::Result<()> {
 /// yt-dlp's selector: 140 for a file, 251 for Opus, else the best of the
 /// codec, and Opus falls back to AAC where there's none. Only formats with
 /// a URL (or a cipher to solve) and without DRM.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn native_audio(formats: &[Value], format: Format) -> Option<&Value> {
     let open = |f: &Value| f["drmFamilies"].is_null() && (f["url"].is_string() || f["signatureCipher"].is_string());
     let best = |mime: &str| {
@@ -964,7 +964,7 @@ fn native_audio(formats: &[Value], format: Format) -> Option<&Value> {
 /// The H.264 videos in a native client's answer: direct MP4 files at most
 /// 1080 tall (the picture here decodes at most 720; taller is only weight),
 /// one per itag, in the order listed.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn native_videos(formats: &[Value]) -> Vec<Value> {
     let mut seen = Vec::new();
     formats
@@ -987,7 +987,7 @@ fn native_videos(formats: &[Value]) -> Vec<Value> {
 }
 
 /// An HLS variant of a master playlist.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 struct HlsVariant {
     url: String,
     itag: Option<u32>,
@@ -997,7 +997,7 @@ struct HlsVariant {
 /// The variant the Safari backup takes from a master playlist: the smallest
 /// with AAC-LC audio (lower ones use HE-AAC), as yt-dlp's selector asks.
 /// `master_url` resolves a relative variant URI.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 fn hls_variant(master: &str, master_url: &str) -> Option<HlsVariant> {
     let mut best: Option<(u64, String)> = None;
     let mut pending: Option<u64> = None;
@@ -1026,6 +1026,7 @@ fn hls_variant(master: &str, master_url: &str) -> Option<HlsVariant> {
 /// its pickers over a shaped answer and manifest, so a build where the
 /// fallback's parsing broke says so in the log instead of at the first song
 /// that needs it. The line it returns, or the check that failed.
+#[cfg(any(target_os = "android", test))]
 pub fn native_self_test() -> Result<String, String> {
     let resp = serde_json::json!({
         "playabilityStatus": {"status": "OK"},

@@ -1,23 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-/// Temporary CI diagnosis: the test job publishes no log branch, so a
-/// panic anywhere in this binary is also written to the step log as a
-/// workflow annotation, readable without auth. Named to run first.
-#[cfg(test)]
-mod aaa_report {
-    #[test]
-    fn aaa_install_panic_reporter() {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            use std::io::Write;
-            if let Ok(mut out) = std::fs::OpenOptions::new().write(true).open("/proc/self/fd/1") {
-                let _ = writeln!(out, "::error title=test panic::{info}");
-            }
-            previous(info);
-        }));
-    }
-}
-
 // First: its tr! is used everywhere after.
 #[macro_use]
 mod i18n;

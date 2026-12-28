@@ -1770,9 +1770,9 @@ mod tests {
         assert_eq!(fetch_ranges(&http, &mut known.url, &known.user_agent).await.unwrap(), (known.init_end, known.index));
         println!("visionOS: {:?} {:?}", (known.init_end, known.index), picture(known).await);
 
+        let session = crate::webmusic::Session::new(String::new(), 0, None);
+        let solver = crate::jsc::Solver::new(&dir);
         let listed = async |id: &str| {
-            let session = crate::webmusic::Session::new(String::new(), 0, None);
-            let solver = crate::jsc::Solver::new(&dir);
             let s = ytdlp::resolve(&http, &dir, &session, &solver, id, ytdlp::Format::File, &|| false).await?;
             let v = ytdlp::pick_video(&s.videos, 720).ok_or_else(|| anyhow::anyhow!("no H.264 video listed"))?;
             println!("{id}: yt-dlp lists {} videos, itag {} {}x{}, {:?} bytes", s.videos.len(), v.itag, v.width, v.height, v.size);
