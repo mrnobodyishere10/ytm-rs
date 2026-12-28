@@ -446,30 +446,45 @@ while :; do
   grep -q "android layout:" smoke-shots/logcat.txt && break
   [ "$WAITED" -ge 90 ] && { dump_logcat; fail "app did not relaunch for the playback test"; }
 done
-# Downloads in the bottom navigation (fourth of five items), the tap a
-# listener makes; the shortcut deep link is registered separately above.
-adb shell input swipe $((W * 7 / 10)) "$TAP_Y" $((W * 7 / 10)) "$TAP_Y" 60
-sleep 4
-# Tap the first song's row, located from the accessibility dump's bounds
-# (the same tree TalkBack walks), retrying while the page settles.
+# Downloads in the bottom navigation, tapped from the accessibility
+# dump's own bounds for that node (the tree TalkBack walks), not a fixed
+# fraction of the screen: run #145's dump proved a fixed tap can land
+# with the search palette open instead of the Downloads page. If the
+# palette is up, Back closes it first, as a listener would. Then tap the
+# first song's row, also located from the dump, retrying while the page
+# settles. The song still has to be listed and play through below.
 TAP=""
-for try in 1 2 3 4 5 6 7 8 9 10; do
+for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
   adb shell uiautomator dump /sdcard/a11y-dump.xml >/dev/null 2>&1 || true
   adb shell cat /sdcard/a11y-dump.xml > smoke-shots/downloads.xml 2>/dev/null || true
-  TAP=$(python3 - <<'PYEOF5'
+  ACTION=$(python3 - <<'PYEOF5'
 import re
 xml = open("smoke-shots/downloads.xml", encoding="utf-8", errors="replace").read()
-for node in re.findall(r"<node[^>]*>", xml):
-    if "Smoke Song One" in node:
-        m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
-        if m:
-            x1, y1, x2, y2 = map(int, m.groups())
-            print((x1 + x2) // 2, (y1 + y2) // 2)
-            break
+nodes = re.findall(r"<node[^>]*>", xml)
+def centre(node):
+    m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+    if not m: return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return f"{(x1 + x2) // 2} {(y1 + y2) // 2}"
+for node in nodes:
+    if "Smoke Song One" in node and centre(node):
+        print("song", centre(node)); raise SystemExit
+if "Search songs, albums, artists" in xml:
+    print("back"); raise SystemExit
+for node in nodes:
+    if 'content-desc="Downloads"' in node and centre(node):
+        print("downloads", centre(node)); raise SystemExit
+print("wait")
 PYEOF5
 )
-  [ -n "$TAP" ] && break
-  echo "downloads dump $try: first song not listed yet"
+  case "$ACTION" in
+    song*) TAP=${ACTION#song }; break ;;
+    back) echo "downloads dump $try: search palette open, pressing Back"
+          adb shell input keyevent 4 ;;
+    downloads*) echo "downloads dump $try: tapping Downloads at ${ACTION#downloads }"
+          adb shell input swipe ${ACTION#downloads } ${ACTION#downloads } 60 ;;
+    *) echo "downloads dump $try: first song not listed yet" ;;
+  esac
   sleep 4
 done
 if [ -z "$TAP" ]; then
