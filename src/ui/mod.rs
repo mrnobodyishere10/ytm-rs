@@ -4,6 +4,7 @@
 //! content → player bar → now-playing overlay (slides up) → toasts.
 
 mod ab_loop;
+mod android_auto;
 mod account;
 mod actions;
 mod aerilink;

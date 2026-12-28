@@ -260,6 +260,23 @@ grep -q "PlaybackWidget" smoke-shots/appwidget.txt \
   || fail "home-screen widget provider is not registered"
 echo "home-screen widget provider registered"
 
+# Android Auto must find a MediaBrowserService to bind, declared with the
+# automotive capability, and Rust must actually have pushed it a browse
+# catalog (recent/liked/downloads) for the car to list. The package
+# manager's own record is the evidence, not the manifest in the repo.
+adb shell dumpsys package rs.ytm.android > smoke-shots/package.txt 2>/dev/null || true
+grep -q "android.media.browse.MediaBrowserService" smoke-shots/package.txt \
+  || fail "no MediaBrowserService declared for Android Auto"
+grep -q "PlaybackService" smoke-shots/package.txt \
+  || fail "PlaybackService is not the declared media browser service"
+grep -q "com.google.android.gms.car.application" smoke-shots/package.txt \
+  || fail "automotive app declaration is not registered"
+echo "android auto media browser service registered"
+adb logcat -d > smoke-shots/logcat.txt
+grep -q "browse catalog stored:" smoke-shots/logcat.txt \
+  || fail "Rust never pushed a browse catalog for Android Auto"
+grep "browse catalog" smoke-shots/logcat.txt | tail -2 || true
+
 
 # Screen size, for tap coordinates.
 read -r W H <<< "$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x\([0-9]*\)/\1 \2/p')"

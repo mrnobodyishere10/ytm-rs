@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto capability declaration: a media app. PlaybackService's
+     MediaBrowserService browse tree is what the car shows. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

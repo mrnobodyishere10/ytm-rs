@@ -130,6 +130,18 @@ impl App {
                     log::info!("android: shortcut downloads");
                     self.go(Page::Library(LibTab::Downloads));
                 }
+                // Android Auto: a song picked in the car, or voice search.
+                _ if event.starts_with("auto:play:") => {
+                    let rest = &event["auto:play:".len()..];
+                    if let Some((section, video_id)) = rest.split_once(':') {
+                        let (section, video_id) = (section.to_owned(), video_id.to_owned());
+                        self.play_browse(&section, &video_id);
+                    }
+                }
+                _ if event.starts_with("auto:search:") => {
+                    let query = event["auto:search:".len()..].to_owned();
+                    self.play_browse_search(&query);
+                }
                 "pip:enter" | "pip:exit" | "service:started" | "service:stopped" => {
                     log::info!("android: {event}");
                 }
@@ -149,6 +161,9 @@ impl App {
 
     pub(super) fn pump(&mut self, ctx: &egui::Context, now: f64) {
         self.drain_android(ctx);
+        // Keep the car's browse catalog current (launch, song change,
+        // Liked Music arriving); a no-op push everywhere but Android.
+        self.maybe_push_browse_catalog();
         let cover = self.media_cover.lock().unwrap().take();
         // The listed track's art.
         if let Some((id, file)) = cover

@@ -4,7 +4,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -14,10 +13,15 @@ import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaDescription;
 import android.media.MediaMetadata;
+import android.media.browse.MediaBrowser;
+import android.media.browse.MediaBrowserService;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -27,16 +31,23 @@ import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Foreground service that keeps playback alive with the screen off and owns the
- * MediaSession, the media notification, audio focus and the wake lock.
+ * MediaSession, the media notification, audio focus and the wake lock. It is
+ * also the MediaBrowserService Android Auto binds to: the car gets the same
+ * session (transport, metadata) plus a browse tree of recently played, liked
+ * and downloaded songs ({@link BrowseCatalog}), and picking one queues an
+ * "auto:play:..." event for Rust, which starts that section's queue at the
+ * song through the ordinary playback path.
  *
  * The Rust player stays the source of truth: it pushes state through
  * {@link AndroidBridge#setPlayback(String)} and receives commands back as queued
  * events ("media:play", "media:seek:12345", "focus:duck", ...).
  */
-public class PlaybackService extends Service {
+public class PlaybackService extends MediaBrowserService {
     static final String ACTION_UPDATE = "rs.ytm.android.UPDATE";
     static final String ACTION_PLAY = "rs.ytm.android.PLAY";
     static final String ACTION_PAUSE = "rs.ytm.android.PAUSE";
@@ -69,6 +80,19 @@ public class PlaybackService extends Service {
 
     private static volatile State latest;
     private static volatile boolean running = false;
+    private static volatile PlaybackService instance;
+    private int boundClients = 0;
+
+    /** Rust pushed a fresh browse catalog: tell any browsing car to reload. */
+    static void catalogChanged() {
+        PlaybackService service = instance;
+        if (service != null) {
+            service.notifyChildrenChanged("root");
+            for (String section : BrowseCatalog.SECTIONS) {
+                service.notifyChildrenChanged("section:" + section);
+            }
+        }
+    }
 
     static boolean isRunning() { return running; }
     static State latestState() { return latest; }
@@ -104,13 +128,122 @@ public class PlaybackService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) {
-        return null;
+        boundClients++;
+        return super.onBind(intent);
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        boundClients = Math.max(0, boundClients - 1);
+        return true;
+    }
+
+    // ---- Android Auto browse tree ----
+
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        Bundle extras = new Bundle();
+        // Content-style hints (MediaConstants keys, spelled out so no
+        // androidx.media dependency is needed for two integers): sections
+        // and songs both read best as lists in the car.
+        extras.putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1);
+        extras.putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1);
+        return new BrowserRoot("root", extras);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
+        List<BrowseCatalog.Song> songs = BrowseCatalog.load(this);
+        List<MediaBrowser.MediaItem> items = new ArrayList<>();
+        if ("root".equals(parentId)) {
+            for (String section : BrowseCatalog.SECTIONS) {
+                int count = BrowseCatalog.inSection(songs, section).size();
+                MediaDescription description = new MediaDescription.Builder()
+                        .setMediaId("section:" + section)
+                        .setTitle(getString(sectionTitle(section)))
+                        .setSubtitle(count > 0
+                                ? getString(R.string.auto_song_count, count)
+                                : getString(R.string.auto_section_empty))
+                        .build();
+                items.add(new MediaBrowser.MediaItem(description,
+                        MediaBrowser.MediaItem.FLAG_BROWSABLE));
+            }
+        } else if (parentId != null && parentId.startsWith("section:")) {
+            String section = parentId.substring("section:".length());
+            for (BrowseCatalog.Song song : BrowseCatalog.inSection(songs, section)) {
+                items.add(playableItem(song));
+            }
+        }
+        result.sendResult(items);
+    }
+
+    @Override
+    public void onSearch(String query, Bundle extras,
+                         Result<List<MediaBrowser.MediaItem>> result) {
+        List<MediaBrowser.MediaItem> items = new ArrayList<>();
+        for (BrowseCatalog.Song song
+                : BrowseCatalog.search(BrowseCatalog.load(this), query)) {
+            items.add(playableItem(song));
+        }
+        result.sendResult(items);
+    }
+
+    private MediaBrowser.MediaItem playableItem(BrowseCatalog.Song song) {
+        Bundle itemExtras = new Bundle();
+        if (song.durationMs > 0) {
+            itemExtras.putLong(MediaMetadata.METADATA_KEY_DURATION, song.durationMs);
+        }
+        MediaDescription.Builder description = new MediaDescription.Builder()
+                .setMediaId(song.mediaId())
+                .setTitle(song.title)
+                .setSubtitle(song.artist)
+                .setDescription(song.album)
+                .setExtras(itemExtras);
+        if (song.art != null && (song.art.startsWith("https://")
+                || song.art.startsWith("http://"))) {
+            description.setIconUri(Uri.parse(song.art));
+        }
+        return new MediaBrowser.MediaItem(description.build(),
+                MediaBrowser.MediaItem.FLAG_PLAYABLE);
+    }
+
+    private int sectionTitle(String section) {
+        switch (section) {
+            case "liked": return R.string.auto_liked;
+            case "downloads": return R.string.auto_downloads;
+            default: return R.string.auto_recent;
+        }
+    }
+
+    /**
+     * A song picked in the car. The event is queued for Rust first; if the
+     * app process was started by the car binding alone, Rust is not running
+     * yet (the player lives in the activity's native library), so the
+     * activity is opened too and its first frame drains the queued event
+     * and starts the song. When the app is already alive this is headless:
+     * no activity is started and playback just begins.
+     */
+    private void playFromCar(String event) {
+        AndroidBridge.enqueue(event);
+        if (!AndroidBridge.rustAlive()) {
+            try {
+                Intent open = new Intent(this, MainActivity.class)
+                        .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                startActivity(open);
+            } catch (RuntimeException e) {
+                // Background activity start refused: the event stays queued
+                // and plays when the listener next opens Aeri.
+                android.util.Log.w("ytm-rs", "auto: could not open the app", e);
+            }
+        }
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
         running = true;
+        instance = this;
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
@@ -128,6 +261,14 @@ public class PlaybackService extends Service {
             @Override public void onSkipToNext() { command("media:next", latest != null && latest.playing); }
             @Override public void onSkipToPrevious() { command("media:prev", latest != null && latest.playing); }
             @Override public void onSeekTo(long pos) { AndroidBridge.enqueue("media:seek:" + pos); }
+            @Override public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                if (mediaId != null && !mediaId.isEmpty()) {
+                    playFromCar("auto:play:" + mediaId);
+                }
+            }
+            @Override public void onPlayFromSearch(String query, Bundle extras) {
+                playFromCar("auto:search:" + (query == null ? "" : query));
+            }
             @Override public void onFastForward() { seekBy(15000); }
             @Override public void onRewind() { seekBy(-15000); }
             @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
@@ -175,6 +316,32 @@ public class PlaybackService extends Service {
             }
         });
         session.setActive(true);
+        // The car (and the system media controls) open the app from here.
+        Intent openApp = new Intent(this, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        session.setSessionActivity(PendingIntent.getActivity(this, 6, openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        setSessionToken(session.getSessionToken());
+        // Before Rust pushes anything (the car bound a fresh process), the
+        // session still answers: last session's song from the widget state,
+        // paused, with the transport actions a car offers.
+        if (latest == null) {
+            android.content.SharedPreferences prefs =
+                    getSharedPreferences(PlaybackWidget.PREFS, Context.MODE_PRIVATE);
+            String title = prefs.getString("title", "");
+            if (title != null && !title.isEmpty()) {
+                session.setMetadata(new MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST,
+                                prefs.getString("artist", ""))
+                        .build());
+            }
+            session.setPlaybackState(new PlaybackState.Builder()
+                    .setActions(transportActions())
+                    .setState(PlaybackState.STATE_PAUSED, 0, 0.0f,
+                            SystemClock.elapsedRealtime())
+                    .build());
+        }
         noisyReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -255,6 +422,7 @@ public class PlaybackService extends Service {
     }
 
     private void applyState(State state) {
+        if (session != null && !session.isActive()) session.setActive(true);
         PlaybackWidget.persistAndRefresh(this, state);
         if (state.playing) {
             requestFocus();
@@ -297,16 +465,22 @@ public class PlaybackService extends Service {
             meta.putBitmap(MediaMetadata.METADATA_KEY_ART, coverBitmap);
         }
         session.setMetadata(meta.build());
-        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-                | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
-                | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND
-                | PlaybackState.ACTION_STOP;
+        long actions = transportActions();
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(state.playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
                         state.positionMs, state.playing ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
                 .build());
+    }
+
+    private static long transportActions() {
+        return PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+                | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
+                | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND
+                | PlaybackState.ACTION_STOP
+                | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
+                | PlaybackState.ACTION_PLAY_FROM_SEARCH;
     }
 
     private Notification buildNotification(State state) {
@@ -470,19 +644,32 @@ public class PlaybackService extends Service {
     private void shutdown() {
         PlaybackWidget.persistAndRefresh(this, null);
         latest = null;
-        running = false;
         abandonFocus();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        if (session != null) session.setActive(false);
         stopForeground(true);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIFICATION_ID);
+        if (boundClients > 0) {
+            // A car is still browsing: stop the music, keep the session and
+            // the browse tree alive under it.
+            if (session != null) {
+                session.setPlaybackState(new PlaybackState.Builder()
+                        .setActions(transportActions())
+                        .setState(PlaybackState.STATE_STOPPED, 0, 0.0f,
+                                SystemClock.elapsedRealtime())
+                        .build());
+            }
+            return;
+        }
+        running = false;
+        if (session != null) session.setActive(false);
         stopSelf();
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        if (instance == this) instance = null;
         abandonFocus();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (noisyReceiver != null) {

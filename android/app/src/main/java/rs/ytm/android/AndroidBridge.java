@@ -93,6 +93,17 @@ public final class AndroidBridge {
     private static Context appContext;
     private static WifiManager.MulticastLock multicastLock;
     static volatile boolean videoPlaying = false;
+    /**
+     * Rust has run in this process (it polls the event queue every frame).
+     * A process the car started by binding the MediaBrowserService has no
+     * Rust yet, so a play picked there must open the activity first; the
+     * queued event is drained on its first frame. Process death resets it.
+     */
+    private static volatile boolean rustAlive = false;
+
+    static boolean rustAlive() {
+        return rustAlive;
+    }
     private static volatile boolean bootLaunched = false;
 
     static void init(Activity activity) {
@@ -131,6 +142,7 @@ public final class AndroidBridge {
 
     /** All queued events, newline-joined, and the queue cleared. Called from Rust. */
     public static String pollEvents() {
+        rustAlive = true;
         StringBuilder sb = new StringBuilder();
         String e;
         while ((e = EVENTS.poll()) != null) {
@@ -708,6 +720,7 @@ public final class AndroidBridge {
 
     /** Encoded state: title, artist, album, cover, playing(0/1), position ms, duration ms. */
     public static void setPlayback(String encoded) {
+        rustAlive = true;
         Context ctx = context();
         if (ctx == null) return;
         String[] p = encoded.split("\u001f", -1);
@@ -716,6 +729,22 @@ public final class AndroidBridge {
                 p[0], p[1], p[2], p[3], "1".equals(p[4]),
                 parseLong(p[5]), parseLong(p[6]));
         PlaybackService.update(ctx, state);
+    }
+
+    /**
+     * The Android Auto browse catalog (see BrowseCatalog for the encoding),
+     * pushed by Rust at launch and whenever the song changes. Stored so the
+     * car can browse before the app itself has run; a car already browsing
+     * is told to reload.
+     */
+    public static void setBrowseCatalog(String encoded) {
+        rustAlive = true;
+        Context ctx = context();
+        if (ctx == null) return;
+        BrowseCatalog.store(ctx, encoded);
+        int songs = encoded.isEmpty() ? 0 : encoded.split("\n", -1).length;
+        android.util.Log.i("ytm-rs", "browse catalog stored: " + songs + " songs");
+        PlaybackService.catalogChanged();
     }
 
     public static void stopPlayback() {

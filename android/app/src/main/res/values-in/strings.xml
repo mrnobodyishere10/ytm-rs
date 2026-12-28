@@ -17,4 +17,9 @@
     <string name="shortcut_liked_long">Lagu yang disukai</string>
     <string name="shortcut_downloads_short">Unduhan</string>
     <string name="shortcut_downloads_long">Lagu terunduh</string>
+    <string name="auto_recent">Terakhir diputar</string>
+    <string name="auto_liked">Lagu yang disukai</string>
+    <string name="auto_downloads">Unduhan</string>
+    <string name="auto_section_empty">Belum ada isinya</string>
+    <string name="auto_song_count">%1$d lagu</string>
 </resources>

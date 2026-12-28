@@ -17,4 +17,9 @@
     <string name="shortcut_liked_long">Liked songs</string>
     <string name="shortcut_downloads_short">Downloads</string>
     <string name="shortcut_downloads_long">Downloaded songs</string>
+    <string name="auto_recent">Recently played</string>
+    <string name="auto_liked">Liked songs</string>
+    <string name="auto_downloads">Downloads</string>
+    <string name="auto_section_empty">Nothing here yet</string>
+    <string name="auto_song_count">%1$d songs</string>
 </resources>

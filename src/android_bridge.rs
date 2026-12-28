@@ -360,6 +360,12 @@ mod imp {
         call_void("stopPlayback", "()V", &[]);
     }
 
+    /// The Android Auto browse catalog, encoded by `ui::android_auto` and
+    /// kept on the Java side so the car can browse before Rust has run.
+    pub fn set_browse_catalog(encoded: &str) {
+        call_void("setBrowseCatalog", "(Ljava/lang/String;)V", &[Arg::Str(encoded)]);
+    }
+
     pub fn acquire_multicast() -> bool {
         call_bool("acquireMulticast", "()Z", &[])
     }
@@ -547,6 +553,7 @@ mod imp {
     }
     pub fn set_playback(_title: &str, _artist: &str, _album: &str, _cover: &str, _playing: bool, _position_ms: i64, _duration_ms: i64) {}
     pub fn stop_playback() {}
+    pub fn set_browse_catalog(_encoded: &str) {}
     pub fn acquire_multicast() -> bool {
         false
     }
