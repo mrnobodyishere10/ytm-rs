@@ -212,6 +212,23 @@ fi
 echo "a11y tree: bottom navigation labelled and clickable"
 grep -oE 'content-desc="[^"]*"' smoke-shots/a11y.xml | sort | uniq -c | sort -rn | head -15 || true
 
+# App Shortcuts and the home-screen widget must be registered with the
+# system, not just present in the APK: ask the shortcut and appwidget
+# services what they hold for this package.
+adb shell dumpsys shortcut > smoke-shots/shortcuts.txt 2>/dev/null || true
+grep -q "rs.ytm.android" smoke-shots/shortcuts.txt \
+  || fail "no app shortcuts registered for rs.ytm.android"
+for id in resume search liked downloads; do
+  grep -q "$id" smoke-shots/shortcuts.txt \
+    || fail "app shortcut $id is not registered"
+done
+echo "app shortcuts registered: resume search liked downloads"
+adb shell dumpsys appwidget > smoke-shots/appwidget.txt 2>/dev/null || true
+grep -q "PlaybackWidget" smoke-shots/appwidget.txt \
+  || fail "home-screen widget provider is not registered"
+echo "home-screen widget provider registered"
+
+
 # Screen size, for tap coordinates.
 read -r W H <<< "$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x\([0-9]*\)/\1 \2/p')"
 [ -n "${W:-}" ] || fail "could not read screen size"
