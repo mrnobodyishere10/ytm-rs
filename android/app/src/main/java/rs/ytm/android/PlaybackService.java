@@ -365,6 +365,11 @@ public class PlaybackService extends MediaBrowserService {
             }
         } catch (Exception ignored) {
         }
+        if ("android.media.action.MEDIA_PLAY_FROM_SEARCH".equals(action)) {
+            String query = intent.getStringExtra(android.app.SearchManager.QUERY);
+            playFromCar("auto:search:" + (query == null ? "" : query));
+            return START_STICKY;
+        }
         if (action != null) {
             switch (action) {
                 case ACTION_PLAY: command("media:play", true); return START_STICKY;

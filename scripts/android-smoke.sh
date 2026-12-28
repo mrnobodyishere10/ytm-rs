@@ -269,8 +269,13 @@ grep -q "android.media.browse.MediaBrowserService" smoke-shots/package.txt \
   || fail "no MediaBrowserService declared for Android Auto"
 grep -q "PlaybackService" smoke-shots/package.txt \
   || fail "PlaybackService is not the declared media browser service"
-grep -q "com.google.android.gms.car.application" smoke-shots/package.txt \
-  || fail "automotive app declaration is not registered"
+# The discovery query Android Auto itself makes: our service must answer
+# it. (dumpsys package does not print the application meta-data carrying
+# the automotive declaration; the lint-checked manifest carries that.)
+adb shell cmd package query-services --components \
+  -a android.media.browse.MediaBrowserService > smoke-shots/browser-services.txt 2>/dev/null || true
+grep -q "rs.ytm.android" smoke-shots/browser-services.txt \
+  || fail "MediaBrowserService does not answer the Android Auto discovery query"
 echo "android auto media browser service registered"
 adb logcat -d > smoke-shots/logcat.txt
 grep -q "browse catalog stored:" smoke-shots/logcat.txt \
