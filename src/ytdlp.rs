@@ -1956,7 +1956,18 @@ WARNING: [youtube] n challenge solving failed
         assert_eq!(wait_for(Some(f64::NAN), now).unwrap(), Duration::ZERO);
     }
 
-    #[cfg(any())]
+    /// Temporary CI diagnosis: the test job publishes no log branch, so a
+    /// panic anywhere in this binary is also printed as a workflow
+    /// annotation, which is readable without auth.
+    #[test]
+    fn aaa_report_panics_as_annotations() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            eprintln!("::error title=test panic::{info}");
+            previous(info);
+        }));
+    }
+
     #[test]
     fn the_native_extractor_picks_what_yt_dlp_would() {
         let f = |itag: u64, mime: &str, bitrate: u64| serde_json::json!({"itag": itag, "mimeType": mime, "bitrate": bitrate, "url": format!("https://example.invalid/{itag}")});
@@ -1983,7 +1994,6 @@ WARNING: [youtube] n challenge solving failed
         assert_eq!(picked(&[cipher], Format::File), Some(140));
     }
 
-    #[cfg(any())]
     #[test]
     fn the_native_extractor_lists_only_h264_videos_it_can_play() {
         let v = |itag: u64, mime: &str, height: u64| serde_json::json!({"itag": itag, "mimeType": mime, "width": height * 16 / 9, "height": height, "fps": 30, "url": format!("https://example.invalid/{itag}?x=1")});
@@ -1999,7 +2009,6 @@ WARNING: [youtube] n challenge solving failed
         assert_eq!(listed, [137, 136]);
     }
 
-    #[cfg(any())]
     #[test]
     fn the_safari_backup_takes_the_smallest_aac_lc_variant() {
         let master = "#EXTM3U\n\
@@ -2013,7 +2022,6 @@ WARNING: [youtube] n challenge solving failed
         assert!(hls_variant("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,CODECS=\"avc1.4D400C,mp4a.40.5\"\nhttps://example.invalid/itag/91/index.m3u8\n", "https://example.invalid/master.m3u8").is_none());
     }
 
-    #[cfg(any())]
     #[test]
     fn the_native_clients_ask_as_embedded_players_where_they_are() {
         let embedded = &NATIVE_FILE_CLIENTS[1];
