@@ -142,6 +142,27 @@ a11y_dump_round() {
     # dialog over the app (run #106: the dump held only that dialog).
     # Dismiss it by tapping its "Don't allow" button, located from the
     # dump's own bounds, then dump again on the next try.
+    # Run #122: the dump held Android's "Aeri isn't responding" ANR
+    # dialog instead of the app (slow emulator, TalkBack round). Tap
+    # "Wait" from the dump's own bounds and dump again; the labelled
+    # navigation assertion below is unchanged.
+    if grep -q "isn.t responding" smoke-shots/a11y.xml; then
+      echo "dismissing the ANR dialog with Wait"
+      TAP=$(python3 - <<'PYEOF3'
+import re
+xml = open("smoke-shots/a11y.xml", encoding="utf-8", errors="replace").read()
+for node in re.findall(r"<node[^>]*>", xml):
+    if 'text="Wait"' in node:
+        m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            print((x1 + x2) // 2, (y1 + y2) // 2)
+PYEOF3
+)
+      [ -n "$TAP" ] && adb shell input tap $TAP || true
+      sleep 5
+      continue
+    fi
     if grep -q "send you notifications" smoke-shots/a11y.xml; then
       echo "dismissing the TalkBack notification-permission dialog"
       TAP=$(python3 - <<'PYEOF'
