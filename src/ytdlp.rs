@@ -774,6 +774,7 @@ async fn head_size(http: &reqwest::Client, s: &Stream) -> anyhow::Result<u64> {
 /// refuses), then the plain web and mobile-web players. `script` is whose
 /// player script solves that client's URL challenges.
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct NativeClient {
     label: &'static str,
     name: &'static str,
@@ -797,6 +798,7 @@ const NATIVE_FILE_CLIENTS: [NativeClient; 4] = [
 /// agent, as yt-dlp asks it), then mobile web, which is also answered with
 /// an HLS manifest.
 #[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const NATIVE_HLS_CLIENTS: [NativeClient; 2] = [
     NativeClient { label: "web-safari", name: "WEB", id: "1", version: "2.20260708.00.00", ua: crate::innertube::UA, script: crate::jsc::Script::Web, embed: false },
     NativeClient { label: "mweb", name: "MWEB", id: "2", version: "2.20260708.00.00", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", script: crate::jsc::Script::Web, embed: false },

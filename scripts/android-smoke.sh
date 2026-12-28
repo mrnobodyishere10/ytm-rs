@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|browse catalog|yt-dlp fallback|video decoder:|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|browse catalog|playback:|yt-dlp fallback|video decoder:|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A${A11Y_INFO:-}%0A$EVIDENCE"
@@ -397,6 +397,101 @@ adb exec-out screencap -p > smoke-shots/03-after-back.png
 grep -E "back pressed|back handled|keyboard dismissed|ime visible|surrendering" smoke-shots/logcat.txt || true
 cmp -s smoke-shots/02-palette.png smoke-shots/03-after-back.png \
   && fail "Back from idle did not close the palette"
+
+# A song actually plays: seed two downloaded songs (generated tones, no
+# account, no network), open Library > Downloads through the App Shortcut
+# deep link, tap the first, and require the app's own log to show it
+# started, finished, and the queue advanced to the second. This is the
+# playback pipeline end to end -- decode, output clock, finish, advance --
+# not a screenshot of a play button. Newest first is the Downloads order,
+# so the first song's file is touched after the second's.
+python3 - <<'PYEOF4'
+import json, math, struct, wave
+def tone(path, seconds, hz):
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
+        frames = b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * hz * i / 22050)))
+                           for i in range(22050 * seconds))
+        w.writeframes(frames)
+tone("smoke-shots/smoke-two.wav", 60, 330)
+tone("smoke-shots/smoke-one.wav", 4, 440)
+music = "/storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri"
+def entry(name, title, seconds):
+    return {"path": f"{music}/{name}", "duration_ms": seconds * 1000, "loudness_db": None,
+            "track": {"id": name[:-4], "title": title,
+                      "artists": [{"name": "Smoke Test", "id": None}], "album": None,
+                      "duration": seconds, "thumbs": [], "track_nr": None, "plays": None}}
+index = {"smoke-one": entry("smoke-one.wav", "Smoke Song One", 4),
+         "smoke-two": entry("smoke-two.wav", "Smoke Song Two", 60)}
+open("smoke-shots/downloads.json", "w").write(json.dumps(index))
+PYEOF4
+adb shell mkdir -p /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri || fail "seed downloads folder"
+adb push smoke-shots/smoke-two.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed second song"
+sleep 2
+adb push smoke-shots/smoke-one.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed first song"
+adb push smoke-shots/downloads.json /sdcard/smoke-downloads.json >/dev/null || fail "seed downloads index"
+adb shell am force-stop rs.ytm.android || true
+sleep 2
+adb shell run-as rs.ytm.android mkdir -p files/data || fail "run-as data dir (debug build must be debuggable)"
+adb shell run-as rs.ytm.android cp /sdcard/smoke-downloads.json files/data/downloads.json || fail "seed downloads.json into the data dir"
+adb logcat -c || true
+adb shell am start -a android.intent.action.VIEW -d "aeri://shortcut/downloads" -p rs.ytm.android || fail "open downloads shortcut"
+WAITED=0
+while :; do
+  sleep 3
+  WAITED=$((WAITED + 3))
+  adb logcat -d > smoke-shots/logcat.txt
+  grep -q "android layout:" smoke-shots/logcat.txt && break
+  [ "$WAITED" -ge 90 ] && { dump_logcat; fail "app did not relaunch for the playback test"; }
+done
+# Tap the first song's row, located from the accessibility dump's bounds
+# (the same tree TalkBack walks), retrying while the page settles.
+TAP=""
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  adb shell uiautomator dump /sdcard/a11y-dump.xml >/dev/null 2>&1 || true
+  adb shell cat /sdcard/a11y-dump.xml > smoke-shots/downloads.xml 2>/dev/null || true
+  TAP=$(python3 - <<'PYEOF5'
+import re
+xml = open("smoke-shots/downloads.xml", encoding="utf-8", errors="replace").read()
+for node in re.findall(r"<node[^>]*>", xml):
+    if "Smoke Song One" in node:
+        m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            print((x1 + x2) // 2, (y1 + y2) // 2)
+            break
+PYEOF5
+)
+  [ -n "$TAP" ] && break
+  echo "downloads dump $try: first song not listed yet"
+  sleep 4
+done
+[ -n "$TAP" ] || { adb exec-out screencap -p > smoke-shots/04-downloads.png || true; dump_logcat; fail "seeded download is not listed in Library > Downloads"; }
+echo "tapping Smoke Song One at $TAP"
+adb shell input swipe $TAP $TAP 60
+WAITED=0
+while :; do
+  sleep 3
+  WAITED=$((WAITED + 3))
+  adb logcat -d > smoke-shots/logcat.txt
+  # The hand-off may be a plain finish or a gapless/crossfade advance,
+  # depending on settings; either proves the first song played through
+  # and the queue moved on, and the second song sounding is its own line.
+  if grep -q "playback: started smoke-one" smoke-shots/logcat.txt \
+     && grep -qE "playback: song finished|playback: gapless advance" smoke-shots/logcat.txt \
+     && grep -qE "playback: started smoke-two|playback: gapless advance" smoke-shots/logcat.txt; then
+    break
+  fi
+  if [ "$WAITED" -ge 75 ]; then
+    adb exec-out screencap -p > smoke-shots/04-playback.png || true
+    grep -E "playback:|bottom nav item" smoke-shots/logcat.txt || true
+    dump_logcat
+    fail "a downloaded song did not play through and advance the queue"
+  fi
+done
+echo "playback: first song played, finished, queue advanced to the second"
+grep -E "playback:" smoke-shots/logcat.txt | tail -5 || true
+adb exec-out screencap -p > smoke-shots/04-playback.png || true
 
 adb shell pidof rs.ytm.android >/dev/null || fail "process died during the test"
 adb logcat -d > smoke-shots/logcat.txt
