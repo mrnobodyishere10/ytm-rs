@@ -1543,6 +1543,13 @@ impl Backend {
         let data_dir = storage;
         ytdlp::remove_leftover_cookies(&data_dir);
         ytdlp::remove_leftover_unpacked();
+        // Android's yt-dlp fallback is the native extractor: prove its
+        // pickers in the log at startup, not at the first song needing it.
+        #[cfg(target_os = "android")]
+        match ytdlp::native_self_test() {
+            Ok(line) => log::info!("{line}"),
+            Err(line) => log::warn!("{line}"),
+        }
         let http = crate::proxy::http();
         let lyrics = Arc::new(lyrics::Client::new(http.clone(), &data_dir));
         let translate = Arc::new(crate::translate::Client::new(http, &data_dir));
@@ -4622,7 +4629,7 @@ impl Backend {
         use crate::quality::{Codec, Origin, StreamInfo};
         let asking_as = self.asking_as();
         let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-        let mut s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, format, cancel).await?;
+        let mut s = ytdlp::resolve(&self.http(), &self.data_dir, &session, &self.jsc, video_id, format, cancel).await?;
         // Cookies Google replaced while yt-dlp used the session.
         self.api.keep(&session, s.replaced.iter().map(String::as_str));
         let expires = ytdlp::expires(&s.url);

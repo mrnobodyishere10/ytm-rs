@@ -1771,7 +1771,7 @@ mod tests {
         println!("visionOS: {:?} {:?}", (known.init_end, known.index), picture(known).await);
 
         let listed = async |id: &str| {
-            let s = ytdlp::resolve(&http, &dir, "", id, ytdlp::Format::File, &|| false).await?;
+            let s = ytdlp::resolve(&http, &dir, &crate::webmusic::Session::new(String::new(), 0, None), &crate::jsc::Solver::new(&dir), id, ytdlp::Format::File, &|| false).await?;
             let v = ytdlp::pick_video(&s.videos, 720).ok_or_else(|| anyhow::anyhow!("no H.264 video listed"))?;
             println!("{id}: yt-dlp lists {} videos, itag {} {}x{}, {:?} bytes", s.videos.len(), v.itag, v.width, v.height, v.size);
             ytdlp::wait_for_file(&http, &v.url, &v.user_agent, v.available_at, &|| false).await?;

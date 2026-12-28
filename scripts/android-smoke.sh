@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|browse catalog|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|browse catalog|yt-dlp fallback|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A${A11Y_INFO:-}%0A$EVIDENCE"
@@ -298,6 +298,13 @@ adb logcat -d > smoke-shots/logcat.txt
 grep -q "browse catalog stored:" smoke-shots/logcat.txt \
   || fail "Rust never pushed a browse catalog for Android Auto"
 grep "browse catalog" smoke-shots/logcat.txt | tail -2 || true
+# The yt-dlp fallback on Android is the native extractor (no helper binary
+# can execute there): at startup it runs its pickers over a shaped answer
+# and logs the result, so the fallback path is exercised in the emulator
+# without a signed-in account or YouTube traffic.
+grep -q "yt-dlp fallback: native extractor ready" smoke-shots/logcat.txt \
+  || fail "the native yt-dlp fallback did not pass its startup self-test"
+grep "yt-dlp fallback" smoke-shots/logcat.txt | tail -2 || true
 
 
 # Screen size, for tap coordinates.

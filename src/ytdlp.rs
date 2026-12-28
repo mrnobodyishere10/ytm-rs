@@ -10,6 +10,16 @@
 //! goes on in the background, while songs play with the copy that's here. The signed-in
 //! session is passed as a Netscape cookies file that exists only for the duration of the
 //! call.
+//!
+//! Android can't execute a downloaded helper (and a bundled Python + yt-dlp + a
+//! JavaScript runtime per ABI would add tens of MB that go stale between app
+//! updates, which is when yt-dlp breaks), so there the same last resort is a
+//! native extractor: the signed-in InnerTube clients yt-dlp would fall back to
+//! that the app doesn't already ask (embedded, web, mobile web, and web Safari
+//! for the HLS backup), with the URL challenges solved by the embedded QuickJS
+//! solver (`jsc`) the other signed-in paths use. A file stream is only taken
+//! once its last byte answers, so a PO-token cut-off is a refusal that moves
+//! to the next client, never a song that stops partway.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -659,15 +669,30 @@ async fn with_newer<T, F: Future<Output = (Option<SystemTime>, anyhow::Result<T>
 
 /// `cancel`: the stream isn't wanted any more, so a wait for it, or for yt-dlp, ends
 /// (`Cancelled`).
-#[cfg_attr(target_os = "android", allow(unreachable_code))]
-pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+pub async fn resolve(http: &reqwest::Client, data_dir: &Path, session: &crate::webmusic::Session, solver: &crate::jsc::Solver, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
     // Android cannot execute downloaded helper binaries (and the Linux builds
-    // would not run there anyway): fail at once instead of downloading them.
+    // would not run there anyway): the native extractor below stands in.
+    let cookie = &session.cookie;
     #[cfg(target_os = "android")]
     {
-        let _ = (http, data_dir, cookie, video_id, format, cancel);
-        anyhow::bail!("this song needs yt-dlp, which isn't available in the Android app yet");
+        let _ = (data_dir, cookie);
+        let mut s = native_resolve(http, session, solver, video_id, format, cancel).await?;
+        match format {
+            Format::SafariHls => {
+                let wait = held_back(s.available_at)?;
+                if !wait.is_zero() {
+                    pause(wait, cancel).await?;
+                }
+            }
+            Format::File | Format::Opus => wait_for_file(http, &s.url, &s.user_agent, s.available_at, cancel).await?,
+        }
+        if format != Format::SafariHls && s.size == 0 {
+            s.size = head_size(http, &s).await?;
+        }
+        return Ok(s);
     }
+    #[cfg(not(target_os = "android"))]
+    let _ = solver;
     #[allow(unreachable_code)]
     // `YTM_DATA_DIR` may be relative, and yt-dlp runs in another folder than this app.
     let data_dir = &std::path::absolute(data_dir)?;
@@ -726,13 +751,304 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     }
     // The range downloader needs the exact size; yt-dlp sometimes only estimates it.
     if format != Format::SafariHls && s.size == 0 {
-        // Errors leave the URL out: it carries the client's IP address and signatures (logs).
-        let head = http.head(&s.url).header("User-Agent", &s.user_agent).send().await.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url)?;
-        // Not `content_length()`: for a HEAD response that reports the empty body.
-        let len = head.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-        s.size = len.filter(|&n| n > 0).ok_or_else(|| anyhow::anyhow!("unknown stream size"))?;
+        s.size = head_size(http, &s).await?;
     }
     Ok(s)
+}
+
+/// The exact size of `s`'s file, asked of googlevideo.
+async fn head_size(http: &reqwest::Client, s: &Stream) -> anyhow::Result<u64> {
+    // Errors leave the URL out: it carries the client's IP address and signatures (logs).
+    let head = http.head(&s.url).header("User-Agent", &s.user_agent).send().await.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url)?;
+    // Not `content_length()`: for a HEAD response that reports the empty body.
+    let len = head.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    len.filter(|&n| n > 0).ok_or_else(|| anyhow::anyhow!("unknown stream size"))
+}
+
+/// The native extractor Android runs instead of yt-dlp (see the module docs):
+/// the signed-in clients yt-dlp falls back to that no other path here asks.
+/// The TV and web-music clients are already asked first (`tv`, `webmusic`),
+/// and visionOS/iOS Producer anonymously (`innertube`), so these are the
+/// remaining ones, in the order yt-dlp tries its embedded and web clients:
+/// embedded players first (they answer age-restricted songs the web player
+/// refuses), then the plain web and mobile-web players. `script` is whose
+/// player script solves that client's URL challenges.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct NativeClient {
+    label: &'static str,
+    name: &'static str,
+    /// `X-YouTube-Client-Name`.
+    id: &'static str,
+    version: &'static str,
+    ua: &'static str,
+    script: crate::jsc::Script,
+    embed: bool,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const NATIVE_FILE_CLIENTS: [NativeClient; 4] = [
+    NativeClient { label: "tv-embedded", name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", id: "85", version: "2.0", ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", script: crate::jsc::Script::Tv, embed: true },
+    NativeClient { label: "web-embedded", name: "WEB_EMBEDDED_PLAYER", id: "56", version: "1.20260707.12.00", ua: crate::webmusic::UA, script: crate::jsc::Script::Web, embed: true },
+    NativeClient { label: "web", name: "WEB", id: "1", version: "2.20260708.00.00", ua: crate::webmusic::UA, script: crate::jsc::Script::Web, embed: false },
+    NativeClient { label: "mweb", name: "MWEB", id: "2", version: "2.20260708.00.00", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", script: crate::jsc::Script::Web, embed: false },
+];
+
+/// The HLS backup's clients: web Safari (the WEB client with a Safari user
+/// agent, as yt-dlp asks it), then mobile web, which is also answered with
+/// an HLS manifest.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const NATIVE_HLS_CLIENTS: [NativeClient; 2] = [
+    NativeClient { label: "web-safari", name: "WEB", id: "1", version: "2.20260708.00.00", ua: crate::innertube::UA, script: crate::jsc::Script::Web, embed: false },
+    NativeClient { label: "mweb", name: "MWEB", id: "2", version: "2.20260708.00.00", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", script: crate::jsc::Script::Web, embed: false },
+];
+
+/// `resolve` on Android: ask each native client in turn until one gives a
+/// stream that opens. The last client's refusal is the answer when none do,
+/// in its words, as yt-dlp's last error line is on desktop.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn native_resolve(http: &reqwest::Client, session: &crate::webmusic::Session, solver: &crate::jsc::Solver, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+    let clients: &[NativeClient] = match format {
+        Format::SafariHls => &NATIVE_HLS_CLIENTS,
+        Format::File | Format::Opus => &NATIVE_FILE_CLIENTS,
+    };
+    let mut last = None;
+    for client in clients {
+        if cancel() {
+            return Err(Cancelled.into());
+        }
+        match native_ask(http, session, solver, client, video_id, format, cancel).await {
+            Ok(s) => {
+                log::info!("yt-dlp fallback (native): {video_id} via {} itag {}", client.label, s.itag.map_or_else(|| "-".to_owned(), |i| i.to_string()));
+                return Ok(s);
+            }
+            Err(e) if e.is::<Cancelled>() => return Err(e),
+            Err(e) => {
+                log::info!("yt-dlp fallback (native): {} refused {video_id}: {e:#}", client.label);
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no native client to ask")))
+}
+
+/// One native client's answer for `video_id`, as a `Stream`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn native_ask(http: &reqwest::Client, session: &crate::webmusic::Session, solver: &crate::jsc::Solver, client: &NativeClient, video_id: &str, format: Format, cancel: Cancel<'_>) -> anyhow::Result<Stream> {
+    let player = solver.player(http, client.script).await?;
+    let resp = native_player(http, session, client, video_id, player.sts).await?;
+    native_playable(&resp)?;
+    let duration_ms = resp["videoDetails"]["lengthSeconds"].as_str().and_then(|d| d.parse::<u64>().ok()).map_or(0, |d| d * 1000);
+    if format == Format::SafariHls {
+        let master_url = resp["streamingData"]["hlsManifestUrl"].as_str().ok_or_else(|| anyhow::anyhow!("no HLS manifest in the {} answer", client.label))?;
+        let master = http.get(master_url).header("User-Agent", client.ua).timeout(Duration::from_secs(8)).send().await.and_then(reqwest::Response::error_for_status).map_err(reqwest::Error::without_url)?.text().await.map_err(reqwest::Error::without_url)?;
+        let variant = hls_variant(&master, master_url).ok_or_else(|| anyhow::anyhow!("no AAC-LC HLS variant in the {} manifest", client.label))?;
+        return Ok(Stream { url: variant.url, size: 0, duration_ms, user_agent: client.ua.to_owned(), replaced: session.take_replaced(), available_at: None, opus: false, itag: variant.itag, bitrate: variant.bandwidth, videos: Vec::new() });
+    }
+    let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let f = native_audio(formats, format).ok_or_else(|| anyhow::anyhow!("no audio in the {} answer{}", client.label, if resp["streamingData"]["serverAbrStreamingUrl"].is_string() { " (SABR only)" } else { "" }))?.clone();
+    let solved = crate::webmusic::solved(solver, &player, &resp, &f).await?;
+    // A web client's file without a PO token is cut off partway: only a
+    // stream whose last byte answers is taken, as the TV player's is.
+    crate::tv::opens(http, &solved.url, client.ua, solved.size).await?;
+    // The song's H.264 videos, solved the same way, for the moving picture.
+    let mut videos = Vec::new();
+    for v in native_videos(formats) {
+        if cancel() {
+            return Err(Cancelled.into());
+        }
+        if let Ok(s) = crate::webmusic::solved(solver, &player, &resp, &v).await {
+            videos.push(Video {
+                url: s.url,
+                itag: s.itag,
+                size: Some(s.size).filter(|&n| n > 0),
+                width: v["width"].as_u64().unwrap_or(0) as u32,
+                height: v["height"].as_u64().unwrap_or(0) as u32,
+                fps: v["fps"].as_u64(),
+                user_agent: client.ua.to_owned(),
+                available_at: None,
+            });
+        }
+    }
+    Ok(Stream {
+        url: solved.url,
+        size: solved.size,
+        duration_ms: if solved.duration_ms > 0 { solved.duration_ms } else { duration_ms },
+        user_agent: client.ua.to_owned(),
+        replaced: session.take_replaced(),
+        available_at: None,
+        opus: solved.opus,
+        itag: Some(solved.itag),
+        bitrate: solved.bitrate,
+        videos,
+    })
+}
+
+/// The signed-in `/player` call as `client`, as yt-dlp makes it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn native_player(http: &reqwest::Client, session: &crate::webmusic::Session, client: &NativeClient, video_id: &str, sts: u32) -> anyhow::Result<Value> {
+    const ORIGIN: &str = "https://www.youtube.com";
+    let req = http
+        .post(format!("{ORIGIN}/youtubei/v1/player?prettyPrint=false"))
+        .header("User-Agent", client.ua)
+        .header("X-YouTube-Client-Name", client.id)
+        .header("X-YouTube-Client-Version", client.version)
+        .header("Origin", ORIGIN)
+        .header("X-Origin", ORIGIN)
+        .timeout(Duration::from_secs(10));
+    let req = match &session.visitor_data {
+        Some(v) => req.header("X-Goog-Visitor-Id", v),
+        None => req,
+    };
+    let resp = session.sign(req, ORIGIN)?.json(&native_body(client, session.visitor_data.as_deref(), video_id, sts)).send().await.map_err(reqwest::Error::without_url)?;
+    session.note_replaced(resp.headers());
+    Ok(resp.error_for_status().map_err(reqwest::Error::without_url)?.json().await.map_err(reqwest::Error::without_url)?)
+}
+
+/// `sts`: the signature timestamp of the script that solves this client's
+/// challenges. An embedded player also says what it is embedded in.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn native_body(client: &NativeClient, visitor: Option<&str>, video_id: &str, sts: u32) -> Value {
+    let mut context = serde_json::json!({"client": {
+        "clientName": client.name,
+        "clientVersion": client.version,
+        "userAgent": client.ua,
+        "hl": crate::locale::ENGLISH.hl,
+        "gl": crate::locale::ENGLISH.gl,
+    }});
+    if let Some(v) = visitor {
+        context["client"]["visitorData"] = Value::String(v.to_owned());
+    }
+    if client.embed {
+        context["thirdParty"] = serde_json::json!({"embedUrl": "https://www.youtube.com/"});
+    }
+    serde_json::json!({
+        "context": context,
+        "videoId": video_id,
+        "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": sts}},
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    })
+}
+
+/// `resp` if the client will play the song; otherwise its refusal, in its words.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn native_playable(resp: &Value) -> anyhow::Result<()> {
+    let status = &resp["playabilityStatus"];
+    if status["status"] == "OK" {
+        return Ok(());
+    }
+    anyhow::bail!("{}: {}", status["status"].as_str().unwrap_or("UNPLAYABLE"), status["reason"].as_str().unwrap_or("no reason given"))
+}
+
+/// The audio format `format` takes from a native client's answer, mirroring
+/// yt-dlp's selector: 140 for a file, 251 for Opus, else the best of the
+/// codec, and Opus falls back to AAC where there's none. Only formats with
+/// a URL (or a cipher to solve) and without DRM.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn native_audio(formats: &[Value], format: Format) -> Option<&Value> {
+    let open = |f: &Value| f["drmFamilies"].is_null() && (f["url"].is_string() || f["signatureCipher"].is_string());
+    let best = |mime: &str| {
+        formats
+            .iter()
+            .filter(|f| open(f) && f["mimeType"].as_str().is_some_and(|m| m.starts_with(mime)))
+            .max_by_key(|f| crate::innertube::bitrate(f).unwrap_or(0))
+    };
+    let aac = || crate::innertube::audio_format(formats, 140).filter(|f| open(f)).or_else(|| best("audio/mp4"));
+    match format {
+        Format::File => aac(),
+        Format::Opus => crate::innertube::audio_format(formats, 251).filter(|f| open(f)).or_else(|| best("audio/webm")).or_else(aac),
+        Format::SafariHls => None,
+    }
+}
+
+/// The H.264 videos in a native client's answer: direct MP4 files at most
+/// 1080 tall (the picture here decodes at most 720; taller is only weight),
+/// one per itag, in the order listed.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn native_videos(formats: &[Value]) -> Vec<Value> {
+    let mut seen = Vec::new();
+    formats
+        .iter()
+        .filter(|f| {
+            f["mimeType"].as_str().is_some_and(|m| m.starts_with("video/mp4") && m.contains("avc1"))
+                && f["drmFamilies"].is_null()
+                && (f["url"].is_string() || f["signatureCipher"].is_string())
+                && f["height"].as_u64().is_some_and(|h| h > 0 && h <= 1080)
+                && f["width"].as_u64().is_some_and(|w| w > 0)
+        })
+        .filter(|f| {
+            let itag = f["itag"].as_u64().unwrap_or(0);
+            let fresh = !seen.contains(&itag);
+            seen.push(itag);
+            fresh
+        })
+        .cloned()
+        .collect()
+}
+
+/// An HLS variant of a master playlist.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct HlsVariant {
+    url: String,
+    itag: Option<u32>,
+    bandwidth: Option<u64>,
+}
+
+/// The variant the Safari backup takes from a master playlist: the smallest
+/// with AAC-LC audio (lower ones use HE-AAC), as yt-dlp's selector asks.
+/// `master_url` resolves a relative variant URI.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn hls_variant(master: &str, master_url: &str) -> Option<HlsVariant> {
+    let mut best: Option<(u64, String)> = None;
+    let mut pending: Option<u64> = None;
+    for line in master.lines().map(str::trim) {
+        if let Some(inf) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            // CODECS lists the audio after a comma inside its quotes.
+            let codecs = inf.split("CODECS=\"").nth(1).and_then(|c| c.split('"').next()).unwrap_or_default();
+            pending = codecs.split(',').any(|c| c.trim() == "mp4a.40.2").then(|| {
+                inf.split(',').find_map(|p| p.trim().strip_prefix("BANDWIDTH=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX)
+            });
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if let Some(bandwidth) = pending.take()
+                && best.as_ref().is_none_or(|(b, _)| bandwidth < *b)
+            {
+                best = Some((bandwidth, line.to_owned()));
+            }
+        }
+    }
+    let (bandwidth, uri) = best?;
+    let url = url::Url::parse(master_url).ok()?.join(&uri).ok()?;
+    // A variant's URI names its itag (`/itag/93/`), where it has one.
+    let itag = url.path_segments()?.collect::<Vec<_>>().windows(2).find_map(|w| (w[0] == "itag").then(|| w[1].parse::<u32>().ok()).flatten());
+    Some(HlsVariant { url: url.into(), itag, bandwidth: Some(bandwidth).filter(|&b| b != u64::MAX) })
+}
+
+/// The native extractor's own check, run at startup on Android and logged:
+/// its pickers over a shaped answer and manifest, so a build where the
+/// fallback's parsing broke says so in the log instead of at the first song
+/// that needs it. The line it returns, or the check that failed.
+pub fn native_self_test() -> Result<String, String> {
+    let resp = serde_json::json!({
+        "playabilityStatus": {"status": "OK"},
+        "streamingData": {"adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "url": "https://example.invalid/251"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000, "signatureCipher": "s=x&sp=sig&url=https://example.invalid/140"},
+            {"itag": 136, "mimeType": "video/mp4; codecs=\"avc1.4D401F\"", "width": 1280, "height": 720, "fps": 30, "url": "https://example.invalid/136"},
+            {"itag": 247, "mimeType": "video/webm; codecs=\"vp9\"", "width": 1280, "height": 720, "url": "https://example.invalid/247"},
+        ]},
+    });
+    native_playable(&resp).map_err(|e| e.to_string())?;
+    let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let file = native_audio(formats, Format::File).and_then(|f| f["itag"].as_u64());
+    let opus = native_audio(formats, Format::Opus).and_then(|f| f["itag"].as_u64());
+    let videos = native_videos(formats);
+    let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS=\"avc1.4D401E,mp4a.40.2\"\nhttps://example.invalid/itag/94/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"avc1.4D400D,mp4a.40.2\"\nhttps://example.invalid/itag/93/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100000,CODECS=\"avc1.4D400C,mp4a.40.5\"\nhttps://example.invalid/itag/91/index.m3u8\n";
+    let hls = hls_variant(master, "https://example.invalid/master.m3u8").and_then(|v| v.itag);
+    if (file, opus, videos.len(), hls) == (Some(140), Some(251), 1, Some(93)) {
+        Ok("yt-dlp fallback: native extractor ready (file itag 140, opus itag 251, 1 H.264 video, HLS itag 93)".to_owned())
+    } else {
+        Err(format!("yt-dlp fallback: native extractor self-test failed (file {file:?}, opus {opus:?}, videos {}, hls {hls:?})", videos.len()))
+    }
 }
 
 // Cookie contents must be private from creation, even with a permissive umask.
@@ -1639,6 +1955,80 @@ WARNING: [youtube] n challenge solving failed
         // Longer: this stream is passed over, not waited for.
         assert!(wait_for(Some(now + MAX_WAIT.as_secs_f64() + 1.0), now).is_err());
         assert_eq!(wait_for(Some(f64::NAN), now).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_native_extractor_picks_what_yt_dlp_would() {
+        let f = |itag: u64, mime: &str, bitrate: u64| serde_json::json!({"itag": itag, "mimeType": mime, "bitrate": bitrate, "url": format!("https://example.invalid/{itag}")});
+        let (aac, opus) = ("audio/mp4; codecs=\"mp4a.40.2\"", "audio/webm; codecs=\"opus\"");
+        let all = [f(251, opus, 160_000), f(140, aac, 128_000), f(139, aac, 48_000), f(249, opus, 50_000)];
+        let picked = |formats: &[Value], format: Format| native_audio(formats, format).map(|f| f["itag"].as_u64().unwrap());
+        assert_eq!(picked(&all, Format::File), Some(140));
+        assert_eq!(picked(&all, Format::Opus), Some(251));
+        // Without 140/251: the best of the codec; Opus falls back to AAC.
+        assert_eq!(picked(&all[2..], Format::File), Some(139));
+        assert_eq!(picked(&all[1..3], Format::Opus), Some(140));
+        assert_eq!(picked(&[], Format::File), None);
+        // A DRM or URL-less format is never taken, even at the wanted itag.
+        let mut drm = f(140, aac, 128_000);
+        drm["drmFamilies"] = serde_json::json!(["widevine"]);
+        let mut bare = f(251, opus, 160_000);
+        bare.as_object_mut().unwrap().remove("url");
+        assert_eq!(picked(&[drm, f(139, aac, 48_000)], Format::File), Some(139));
+        assert_eq!(picked(&[bare, f(249, opus, 50_000)], Format::Opus), Some(249));
+        // A cipher is a URL once solved: taken.
+        let mut cipher = f(140, aac, 128_000);
+        cipher.as_object_mut().unwrap().remove("url");
+        cipher["signatureCipher"] = serde_json::json!("s=x&sp=sig&url=https://example.invalid/140");
+        assert_eq!(picked(&[cipher], Format::File), Some(140));
+    }
+
+    #[test]
+    fn the_native_extractor_lists_only_h264_videos_it_can_play() {
+        let v = |itag: u64, mime: &str, height: u64| serde_json::json!({"itag": itag, "mimeType": mime, "width": height * 16 / 9, "height": height, "fps": 30, "url": format!("https://example.invalid/{itag}?x=1")});
+        let formats = [
+            v(137, "video/mp4; codecs=\"avc1.640028\"", 1080),
+            v(136, "video/mp4; codecs=\"avc1.4D401F\"", 720),
+            v(136, "video/mp4; codecs=\"avc1.4D401F\"", 720),
+            v(248, "video/webm; codecs=\"vp9\"", 1080),
+            v(313, "video/mp4; codecs=\"avc1.640033\"", 2160),
+            v(140, "audio/mp4; codecs=\"mp4a.40.2\"", 0),
+        ];
+        let listed: Vec<u64> = native_videos(&formats).iter().map(|f| f["itag"].as_u64().unwrap()).collect();
+        assert_eq!(listed, [137, 136]);
+    }
+
+    #[test]
+    fn the_safari_backup_takes_the_smallest_aac_lc_variant() {
+        let master = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS=\"avc1.4D401E,mp4a.40.2\"\nhttps://example.invalid/itag/94/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"avc1.4D400D,mp4a.40.2\"\nitag/93/index.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=100000,CODECS=\"avc1.4D400C,mp4a.40.5\"\nhttps://example.invalid/itag/91/index.m3u8\n";
+        let variant = hls_variant(master, "https://example.invalid/master.m3u8").unwrap();
+        assert_eq!(variant.url, "https://example.invalid/itag/93/index.m3u8");
+        assert_eq!((variant.itag, variant.bandwidth), (Some(93), Some(300_000)));
+        // No AAC-LC variant, no stream: HE-AAC is not taken.
+        assert!(hls_variant("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,CODECS=\"avc1.4D400C,mp4a.40.5\"\nhttps://example.invalid/itag/91/index.m3u8\n", "https://example.invalid/master.m3u8").is_none());
+    }
+
+    #[test]
+    fn the_native_clients_ask_as_embedded_players_where_they_are() {
+        let embedded = &NATIVE_FILE_CLIENTS[1];
+        let body = native_body(embedded, Some("visitor"), "video", 20412);
+        assert_eq!(body["context"]["client"]["clientName"], "WEB_EMBEDDED_PLAYER");
+        assert_eq!(body["context"]["client"]["visitorData"], "visitor");
+        assert_eq!(body["context"]["thirdParty"]["embedUrl"], "https://www.youtube.com/");
+        assert_eq!(body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"], 20412);
+        let web = &NATIVE_FILE_CLIENTS[2];
+        let body = native_body(web, None, "video", 20412);
+        assert!(body["context"].get("thirdParty").is_none());
+        assert!(body["context"]["client"].get("visitorData").is_none());
+        // A refusal keeps the client's words; an OK answer passes.
+        assert!(native_playable(&serde_json::json!({"playabilityStatus": {"status": "OK"}})).is_ok());
+        let refused = native_playable(&serde_json::json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age"}})).unwrap_err();
+        assert_eq!(refused.to_string(), "LOGIN_REQUIRED: Sign in to confirm your age");
+        // The startup self-test the Android log carries.
+        assert!(native_self_test().unwrap().starts_with("yt-dlp fallback: native extractor ready"));
     }
 
     #[test]
