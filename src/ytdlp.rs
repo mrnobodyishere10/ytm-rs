@@ -1803,7 +1803,9 @@ done
         let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
         let relative = up.join(dir.0.strip_prefix("/").unwrap());
         assert!(relative.is_relative());
-        let stream = resolve(&reqwest::Client::new(), &relative, "", "video", Format::File, &|| false).await.unwrap();
+        let session = crate::webmusic::Session::new(String::new(), 0, None);
+        let solver = crate::jsc::Solver::new(&dir.0);
+        let stream = resolve(&reqwest::Client::new(), &relative, &session, &solver, "video", Format::File, &|| false).await.unwrap();
         assert_eq!(stream.size, 123);
     }
 
