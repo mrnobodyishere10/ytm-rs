@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aeri</string>
+    <string name="widget_description">Sedang diputar dengan kontrol pemutaran</string>
+    <string name="widget_cover_desc">Sampul album</string>
+    <string name="widget_idle_title">Aeri</string>
+    <string name="widget_idle_artist">Ketuk putar untuk lanjut mendengarkan</string>
+    <string name="widget_previous">Lagu sebelumnya</string>
+    <string name="widget_next">Lagu berikutnya</string>
+    <string name="widget_play">Putar</string>
+    <string name="widget_pause">Jeda</string>
+    <string name="shortcut_resume_short">Lanjut</string>
+    <string name="shortcut_resume_long">Lanjut mendengarkan</string>
+    <string name="shortcut_search_short">Cari</string>
+    <string name="shortcut_search_long">Cari musik</string>
+    <string name="shortcut_liked_short">Disukai</string>
+    <string name="shortcut_liked_long">Lagu yang disukai</string>
+    <string name="shortcut_downloads_short">Unduhan</string>
+    <string name="shortcut_downloads_long">Lagu terunduh</string>
+</resources>

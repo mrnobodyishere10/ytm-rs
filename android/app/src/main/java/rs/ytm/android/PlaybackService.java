@@ -21,6 +21,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 
 import java.io.File;
 import java.io.InputStream;
@@ -68,6 +69,9 @@ public class PlaybackService extends Service {
 
     private static volatile State latest;
     private static volatile boolean running = false;
+
+    static boolean isRunning() { return running; }
+    static State latestState() { return latest; }
 
     private MediaSession session;
     private AudioManager audioManager;
@@ -124,6 +128,51 @@ public class PlaybackService extends Service {
             @Override public void onSkipToNext() { command("media:next", latest != null && latest.playing); }
             @Override public void onSkipToPrevious() { command("media:prev", latest != null && latest.playing); }
             @Override public void onSeekTo(long pos) { AndroidBridge.enqueue("media:seek:" + pos); }
+            @Override public void onFastForward() { seekBy(15000); }
+            @Override public void onRewind() { seekBy(-15000); }
+            @Override public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                // Wired/Bluetooth headset buttons. The system usually maps
+                // these onto the transport callbacks above, but some headsets
+                // deliver raw key events only; taking them here (ACTION_DOWN
+                // once) keeps a single press from toggling twice.
+                KeyEvent event = mediaButtonIntent != null
+                        ? mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT) : null;
+                if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) {
+                    return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+                State state = latest;
+                boolean playing = state != null && state.playing;
+                switch (event.getKeyCode()) {
+                    case KeyEvent.KEYCODE_HEADSETHOOK:
+                    case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                        command(playing ? "media:pause" : "media:play", !playing);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_PLAY:
+                        command("media:play", true);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                        command("media:pause", false);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_NEXT:
+                        command("media:next", playing);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                        command("media:prev", playing);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                        seekBy(15000);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_REWIND:
+                        seekBy(-15000);
+                        return true;
+                    case KeyEvent.KEYCODE_MEDIA_STOP:
+                        AndroidBridge.enqueue("media:stop");
+                        shutdown();
+                        return true;
+                    default:
+                        return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+            }
         });
         session.setActive(true);
         noisyReceiver = new BroadcastReceiver() {
@@ -198,7 +247,15 @@ public class PlaybackService extends Service {
         }
     }
 
+    private void seekBy(long deltaMs) {
+        State state = latest;
+        if (state == null) return;
+        long target = Math.max(0, Math.min(state.durationMs, state.positionMs + deltaMs));
+        AndroidBridge.enqueue("media:seek:" + target);
+    }
+
     private void applyState(State state) {
+        PlaybackWidget.persistAndRefresh(this, state);
         if (state.playing) {
             requestFocus();
             if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
@@ -243,6 +300,7 @@ public class PlaybackService extends Service {
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                 | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
                 | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
+                | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND
                 | PlaybackState.ACTION_STOP;
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(actions)
@@ -410,6 +468,7 @@ public class PlaybackService extends Service {
     }
 
     private void shutdown() {
+        PlaybackWidget.persistAndRefresh(this, null);
         latest = null;
         running = false;
         abandonFocus();

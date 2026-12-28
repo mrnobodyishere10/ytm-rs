@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_widget_play"
+        android:shortcutId="resume"
+        android:shortcutShortLabel="@string/shortcut_resume_short"
+        android:shortcutLongLabel="@string/shortcut_resume_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aeri://shortcut/resume"
+            android:targetClass="rs.ytm.android.MainActivity"
+            android:targetPackage="rs.ytm.android" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutId="search"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aeri://shortcut/search"
+            android:targetClass="rs.ytm.android.MainActivity"
+            android:targetPackage="rs.ytm.android" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_liked"
+        android:shortcutId="liked"
+        android:shortcutShortLabel="@string/shortcut_liked_short"
+        android:shortcutLongLabel="@string/shortcut_liked_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aeri://shortcut/liked"
+            android:targetClass="rs.ytm.android.MainActivity"
+            android:targetPackage="rs.ytm.android" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_download"
+        android:shortcutId="downloads"
+        android:shortcutShortLabel="@string/shortcut_downloads_short"
+        android:shortcutLongLabel="@string/shortcut_downloads_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aeri://shortcut/downloads"
+            android:targetClass="rs.ytm.android.MainActivity"
+            android:targetPackage="rs.ytm.android" />
+    </shortcut>
+</shortcuts>

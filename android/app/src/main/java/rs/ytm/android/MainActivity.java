@@ -143,7 +143,12 @@ public class MainActivity extends GameActivity {
         }
         String action = intent.getAction();
         Uri data = intent.getData();
-        if (Intent.ACTION_VIEW.equals(action) && data != null) {
+        if (Intent.ACTION_VIEW.equals(action) && data != null
+                && "aeri".equals(data.getScheme())
+                && "shortcut".equals(data.getHost())) {
+            // App Shortcuts / widget resume: aeri://shortcut/<name>
+            AndroidBridge.enqueue("shortcut:" + data.getLastPathSegment());
+        } else if (Intent.ACTION_VIEW.equals(action) && data != null) {
             AndroidBridge.enqueue("deeplink:" + data);
         } else if (Intent.ACTION_SEND.equals(action)) {
             CharSequence raw = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
