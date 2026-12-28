@@ -495,6 +495,8 @@ for node in nodes:
 print("wait")
 PYEOF5
 )
+  echo "downloads dump $try: action=$ACTION screen=${W}x${H} tap_y=$TAP_Y"
+  LAST_ACTION=$ACTION
   case "$ACTION" in
     song*) TAP=${ACTION#song }; break ;;
     back\ *) echo "downloads dump $try: search palette open, tapping its Back"
@@ -511,7 +513,8 @@ PYEOF5
 done
 if [ -z "$TAP" ]; then
   adb exec-out screencap -p > smoke-shots/04-downloads.png || true
-  TAP_INFO="downloads dump descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ') texts=$(grep -oE ' text="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ')"
+  adb logcat -d > smoke-shots/logcat.txt || true
+  TAP_INFO="last action=${LAST_ACTION:-none} screen=${W}x${H} tap_y=$TAP_Y downloads dump descs=$(grep -oE 'content-desc="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ') texts=$(grep -oE ' text="[^"]+"' smoke-shots/downloads.xml | head -12 | tr '\n' ' ')"
   echo "$TAP_INFO"
   dump_logcat
   fail "seeded download is not listed in Library > Downloads"
