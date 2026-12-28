@@ -253,7 +253,7 @@ impl Media {
         if self.enabled
             && let Some(t) = &self.track
         {
-            let pos = self.sent.as_ref().map(|s| s.pos).unwrap_or_default();
+            let pos = self.sent.as_ref().and_then(|s| s.pos).unwrap_or_default();
             crate::android_bridge::set_playback(
                 &t.title,
                 &t.artist,
