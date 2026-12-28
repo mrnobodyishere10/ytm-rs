@@ -13,7 +13,7 @@ fail() {
   # back, annotations do not, so a failure stays diagnosable from outside.
   EVIDENCE=""
   if [ -f smoke-shots/logcat.txt ]; then
-    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
+    EVIDENCE=$(grep -E "android layout:|safe-area insets|bottom nav item|browse catalog|palette opened|palette closed|a11y action|back pressed|back handled|keyboard dismissed|ime visible|surrendering|FATAL|Start proc [0-9]+:rs.ytm|rs.ytm.android.*died|Process rs.ytm" \
       smoke-shots/logcat.txt | tail -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
   fi
   echo "::error title=SMOKE FAIL::$1%0A${TAP_INFO:-}%0A${A11Y_INFO:-}%0A$EVIDENCE"
@@ -160,6 +160,12 @@ for node in re.findall(r"<node[^>]*>", xml):
 PYEOF3
 )
       [ -n "$TAP" ] && adb shell input tap $TAP || true
+      # Run #128: the dialog was still the whole dump after the Wait tap
+      # and both dump rounds. Give the app longer to recover and bring it
+      # to the front again before the next dump; the labelled-navigation
+      # assertion below is unchanged.
+      sleep 8
+      adb shell am start -n rs.ytm.android/.MainActivity >/dev/null 2>&1 || true
       sleep 5
       continue
     fi
