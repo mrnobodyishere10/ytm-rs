@@ -1956,18 +1956,6 @@ WARNING: [youtube] n challenge solving failed
         assert_eq!(wait_for(Some(f64::NAN), now).unwrap(), Duration::ZERO);
     }
 
-    /// Temporary CI diagnosis: the test job publishes no log branch, so a
-    /// panic anywhere in this binary is also printed as a workflow
-    /// annotation, which is readable without auth.
-    #[test]
-    fn aaa_report_panics_as_annotations() {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            eprintln!("::error title=test panic::{info}");
-            previous(info);
-        }));
-    }
-
     #[test]
     fn the_native_extractor_picks_what_yt_dlp_would() {
         let f = |itag: u64, mime: &str, bitrate: u64| serde_json::json!({"itag": itag, "mimeType": mime, "bitrate": bitrate, "url": format!("https://example.invalid/{itag}")});
