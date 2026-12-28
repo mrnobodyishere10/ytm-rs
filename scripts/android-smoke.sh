@@ -429,11 +429,13 @@ adb shell mkdir -p /storage/emulated/0/Android/data/rs.ytm.android/files/Music/A
 adb push smoke-shots/smoke-two.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed second song"
 sleep 2
 adb push smoke-shots/smoke-one.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed first song"
-adb push smoke-shots/downloads.json /sdcard/smoke-downloads.json >/dev/null || fail "seed downloads index"
 adb shell am force-stop rs.ytm.android || true
 sleep 2
 adb shell run-as rs.ytm.android mkdir -p files/data || fail "run-as data dir (debug build must be debuggable)"
-adb shell run-as rs.ytm.android cp /sdcard/smoke-downloads.json files/data/downloads.json || fail "seed downloads.json into the data dir"
+# Streamed in: the app uid cannot read a file adb pushed to /sdcard
+# (run #143), and run-as owns the data dir it writes.
+adb exec-in run-as rs.ytm.android sh -c 'cat > files/data/downloads.json' \
+  < smoke-shots/downloads.json || fail "seed downloads.json into the data dir"
 adb logcat -c || true
 adb shell am start -a android.intent.action.VIEW -d "aeri://shortcut/downloads" -p rs.ytm.android || fail "open downloads shortcut"
 WAITED=0
