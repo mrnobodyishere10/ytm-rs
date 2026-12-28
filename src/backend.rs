@@ -1546,6 +1546,15 @@ impl Backend {
         // Android's yt-dlp fallback is the native extractor: prove its
         // pickers in the log at startup, not at the first song needing it.
         #[cfg(target_os = "android")]
+        {
+            let codec = crate::android_bridge::video_codec_name();
+            if codec.is_empty() {
+                log::info!("video decoder: no MediaCodec H.264 decoder; OpenH264 on the CPU");
+            } else {
+                log::info!("video decoder: MediaCodec {codec}");
+            }
+        }
+        #[cfg(target_os = "android")]
         match ytdlp::native_self_test() {
             Ok(line) => log::info!("{line}"),
             Err(line) => log::warn!("{line}"),

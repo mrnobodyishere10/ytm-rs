@@ -1,5 +1,6 @@
-//! Music videos as moving pictures: YouTube's H.264 in fragmented MP4, decoded on the CPU
-//! with OpenH264 and handed to the UI in time with the audio.
+//! Music videos as moving pictures: YouTube's H.264 in fragmented MP4, decoded by the
+//! device's own decoder on Android (MediaCodec) and on the CPU with OpenH264 elsewhere,
+//! and handed to the UI in time with the audio.
 //!
 //! The audio engine stays the clock: a thread here fetches one fragment at a time from
 //! where the song is, decodes it, and keeps a few frames ready. The UI takes whichever frame
@@ -694,6 +695,97 @@ fn new_decoder(track: &Track) -> anyhow::Result<Decoder> {
     Ok(decoder)
 }
 
+
+/// One sample in, the pictures it frees out, in display order with their
+/// times. On Android the device's MediaCodec decoder does the work where it
+/// starts; OpenH264 on the CPU is the fallback everywhere, and the only
+/// decoder for a cover's short clip, which is scaled down anyway.
+enum FrameDecoder {
+    Cpu { decoder: Decoder, pending: BinaryHeap<Pts> },
+    #[cfg(target_os = "android")]
+    Hw,
+}
+
+impl FrameDecoder {
+    /// The decoder for a music video of `width` x `height`: hardware first
+    /// on Android, and its name in the log either way, so a phone that fell
+    /// back says so instead of just running hot.
+    fn for_video(track: &Track, width: u32, height: u32) -> anyhow::Result<Self> {
+        #[cfg(target_os = "android")]
+        {
+            if width > 0 && height > 0 && crate::android_bridge::video_codec_start(width as i32, height as i32, &track.params) {
+                log::info!("video: decoding with MediaCodec {}", crate::android_bridge::video_codec_name());
+                return Ok(Self::Hw);
+            }
+            log::warn!("video: MediaCodec would not start; decoding with OpenH264 on the CPU");
+        }
+        let _ = (width, height);
+        Ok(Self::Cpu { decoder: new_decoder(track)?, pending: BinaryHeap::new() })
+    }
+
+    /// Feed one Annex B sample shown at `pts`; the frames it frees.
+    /// `None` when the hardware decoder died: the caller starts over on
+    /// the CPU from the same fragment rather than losing the picture.
+    fn decode(&mut self, annex_b: &[u8], pts: f64, colors: Colors) -> Option<Vec<Frame>> {
+        match self {
+            Self::Cpu { decoder, pending } => {
+                pending.push(Pts(pts));
+                let yuv = decoder.decode(annex_b).ok()??;
+                let Pts(pts) = pending.pop()?;
+                Some(vec![Frame { pts, image: to_image(&yuv, colors) }])
+            }
+            #[cfg(target_os = "android")]
+            Self::Hw => {
+                let records = crate::android_bridge::video_codec_decode(annex_b, (pts * 1_000_000.0) as i64)?;
+                Some(parse_hw_frames(&records, colors))
+            }
+        }
+    }
+}
+
+impl Drop for FrameDecoder {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        if matches!(self, Self::Hw) {
+            crate::android_bridge::video_codec_stop();
+        }
+    }
+}
+
+/// The hardware decoder's records: each length-prefixed, then width,
+/// height, presentation time in microseconds and packed I420.
+fn parse_hw_frames(records: &[u8], colors: Colors) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    let mut rest = records;
+    while rest.len() >= 20 {
+        let len = be32(rest, 0).unwrap_or(0) as usize;
+        let (w, h) = (be32(rest, 4).unwrap_or(0) as usize, be32(rest, 8).unwrap_or(0) as usize);
+        let pts_us = i64::from_be_bytes(rest[12..20].try_into().unwrap_or_default());
+        let Some(record) = rest.get(4..4 + len) else { break };
+        if let Some(image) = i420_image(record.get(16..).unwrap_or_default(), w, h, colors) {
+            frames.push(Frame { pts: pts_us as f64 / 1_000_000.0, image });
+        }
+        rest = &rest[4 + len..];
+    }
+    frames
+}
+
+/// Packed I420 (Y, then U, then V at half size) in `colors`.
+fn i420_image(data: &[u8], w: usize, h: usize, colors: Colors) -> Option<egui::ColorImage> {
+    let (y, rest) = data.split_at_checked(w * h)?;
+    let (u, v) = rest.split_at_checked(w / 2 * (h / 2))?;
+    if v.len() < w / 2 * (h / 2) {
+        return None;
+    }
+    let m = colors.to_rgb();
+    let mut pixels = Vec::with_capacity(w * h);
+    for row in 0..h {
+        let (yr, ur, vr) = (&y[row * w..], &u[row / 2 * (w / 2)..], &v[row / 2 * (w / 2)..]);
+        pixels.extend((0..w).map(|x| m.rgb(yr[x] as i32, ur[x / 2], vr[x / 2])));
+    }
+    Some(egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels })
+}
+
 /// Times as sorted on the way out of the decoder, which returns frames in display order.
 #[derive(PartialEq)]
 struct Pts(f64);
@@ -789,9 +881,8 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
         }
     }
 
-    let mut decoder = new_decoder(&track)?;
+    let mut decoder = FrameDecoder::for_video(&track, stream.width, stream.height)?;
     let mut next = fragment_at(&fragments, status.position_smooth().as_secs_f64());
-    let mut pending: BinaryHeap<Pts> = BinaryHeap::new();
     // The last frame out of the decoder: with none waiting to show, where the picture is.
     let mut last_out = fragments[next].start;
     // The last frame put up to show, and the frames up to which are shown already: going
@@ -809,8 +900,7 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
             next = at;
             last_out = fragments[at].start;
             waiting_since = Some((std::time::Instant::now(), clock));
-            decoder = new_decoder(&track)?;
-            pending.clear();
+            decoder = FrameDecoder::for_video(&track, stream.width, stream.height)?;
             shared.frames.lock().unwrap().clear();
             (pushed, skip_to) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         }
@@ -848,8 +938,7 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
                         next = if segments.len() == fragments.len() { next - 1 } else { fragment_at(&segments, f.start + 0.05) };
                         (fragments, hls) = (segments, Some(urls));
                         // From that segment's first picture, which needs nothing before it.
-                        decoder = new_decoder(&track)?;
-                        pending.clear();
+                        decoder = FrameDecoder::for_video(&track, stream.width, stream.height)?;
                         skip_to = pushed;
                         waiting_since = Some((std::time::Instant::now(), f.start));
                         continue 'play;
@@ -891,33 +980,40 @@ fn run(stream: &VideoStream, http: reqwest::Client, status: &AudioStatus, shared
                 if (sample.pts < clock - LATE || sample.pts <= skip_to) && disposable(data, nal_len) {
                     continue;
                 }
-                pending.push(Pts(sample.pts));
-                let Ok(Some(yuv)) = decoder.decode(&annex_b(data, nal_len)) else { continue };
-                let Some(Pts(pts)) = pending.pop() else { continue };
-                last_out = pts;
-                if pts < clock - LATE || pts <= skip_to {
-                    continue;
-                }
-                let frame = Frame { pts, image: to_image(&yuv, track.colors) };
-                // Paused, or decoding ahead: wait with this frame for room.
-                loop {
-                    if shared.stop.load(Ordering::Relaxed) {
-                        break 'play;
+                let Some(frames) = decoder.decode(&annex_b(data, nal_len), sample.pts, track.colors) else {
+                    // The hardware decoder died mid-song: the CPU takes over
+                    // from this fragment, so the picture survives it.
+                    log::warn!("video: MediaCodec stopped; decoding with OpenH264 on the CPU");
+                    decoder = FrameDecoder::Cpu { decoder: new_decoder(&track)?, pending: BinaryHeap::new() };
+                    restart = Some(next - 1);
+                    continue 'play;
+                };
+                for frame in frames {
+                    let pts = frame.pts;
+                    last_out = pts;
+                    if pts < clock - LATE || pts <= skip_to {
+                        continue;
                     }
-                    let now = status.position_smooth().as_secs_f64();
-                    if let Some(at) = seek_target(&fragments, next - 1, now, showing_from(pts).min(pts)) {
-                        restart = Some(at);
-                        continue 'play;
+                    // Paused, or decoding ahead: wait with this frame for room.
+                    loop {
+                        if shared.stop.load(Ordering::Relaxed) {
+                            break 'play;
+                        }
+                        let now = status.position_smooth().as_secs_f64();
+                        if let Some(at) = seek_target(&fragments, next - 1, now, showing_from(pts).min(pts)) {
+                            restart = Some(at);
+                            continue 'play;
+                        }
+                        if shared.frames.lock().unwrap().len() < READY {
+                            break;
+                        }
+                        shared.nap(|f| f.len() >= READY, LOOK_EVERY);
                     }
-                    if shared.frames.lock().unwrap().len() < READY {
-                        break;
+                    shared.frames.lock().unwrap().push_back(frame);
+                    pushed = pts;
+                    if let Some((since, from)) = waiting_since.take() {
+                        log::info!("video: picture {:.0} ms after starting at {from:.1} s", since.elapsed().as_secs_f64() * 1000.0);
                     }
-                    shared.nap(|f| f.len() >= READY, LOOK_EVERY);
-                }
-                shared.frames.lock().unwrap().push_back(frame);
-                pushed = pts;
-                if let Some((since, from)) = waiting_since.take() {
-                    log::info!("video: picture {:.0} ms after starting at {from:.1} s", since.elapsed().as_secs_f64() * 1000.0);
                 }
             }
             if !more {
@@ -1799,6 +1895,26 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn hardware_frames_come_back_with_their_times_and_colours() {
+        // One 2x2 record: length, width, height, pts, then I420.
+        let mut record = Vec::new();
+        let i420 = [16u8, 16, 16, 16, 128, 128];
+        record.extend_from_slice(&((16 + i420.len()) as u32).to_be_bytes());
+        record.extend_from_slice(&2u32.to_be_bytes());
+        record.extend_from_slice(&2u32.to_be_bytes());
+        record.extend_from_slice(&1_500_000i64.to_be_bytes());
+        record.extend_from_slice(&i420);
+        let frames = parse_hw_frames(&record, Colors::default());
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].pts, 1.5);
+        assert_eq!(frames[0].image.size, [2, 2]);
+        // TV-range black at 16 with neutral colour is black, not grey.
+        assert_eq!(frames[0].image.pixels[0], egui::Color32::from_rgb(0, 0, 0));
+        // A cut-short record is dropped, not half-drawn.
+        assert!(parse_hw_frames(&record[..10], Colors::default()).is_empty());
     }
 
     fn track() -> Track {

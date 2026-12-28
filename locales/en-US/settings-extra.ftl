@@ -77,7 +77,7 @@ extra-android-icon-accent = Accent
 extra-android-icon-light = Light
 extra-android-shortcuts-desc = On Android the headset and Bluetooth buttons, the media notification and the lock screen control playback. The shortcuts below work with a keyboard while Aeri is in front.
 extra-android-renderer = Drawing
-extra-android-renderer-desc = Android draws with OpenGL ES. There is no second renderer to switch to here; video decoding follows the device.
+extra-android-renderer-desc = Android draws with OpenGL ES. There is no second renderer to switch to here; music videos decode with the device's MediaCodec hardware decoder where it has one.
 extra-android-auto-mini-desc = Enter picture-in-picture when you leave Aeri while a song is playing.
 
 extra-android-a11y-font = System font size

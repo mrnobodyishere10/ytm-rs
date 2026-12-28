@@ -14,6 +14,14 @@ import android.database.Cursor;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.ProxyInfo;
@@ -45,6 +53,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
@@ -791,6 +800,160 @@ public final class AndroidBridge {
             if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
         } catch (RuntimeException ignored) {
         }
+    }
+
+
+    // ---- Hardware video decoding (MediaCodec) ----
+    //
+    // The music-video picture is decoded by the device's H.264 decoder where
+    // it has one, instead of OpenH264 on the CPU: same Annex B samples in,
+    // packed I420 frames out, each prefixed with its length, width, height
+    // and presentation time so Rust keeps its own clock and colours. One
+    // decoder at a time (the one video on screen); every call is from the
+    // video thread, and the lock only guards against a stop racing a decode.
+
+    private static final Object VIDEO_LOCK = new Object();
+    private static MediaCodec videoCodec;
+    private static ImageReader videoReader;
+    private static String videoCodecName = "";
+
+    /** The H.264 decoder this device would use: "name (hardware|software)", or "". */
+    public static String videoCodecName() {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (!type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AVC)) continue;
+                    boolean hardware = Build.VERSION.SDK_INT >= 29 && info.isHardwareAccelerated();
+                    return info.getName() + (hardware ? " (hardware)" : " (software)");
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "";
+    }
+
+    /** Start decoding H.264 at width x height; csd is SPS/PPS in Annex B, or empty. */
+    public static boolean videoCodecStart(int width, int height, byte[] csd) {
+        synchronized (VIDEO_LOCK) {
+            videoCodecStopLocked();
+            try {
+                MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+                if (csd != null && csd.length > 0) {
+                    format.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+                }
+                videoReader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 4);
+                videoCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                videoCodecName = videoCodec.getName();
+                videoCodec.configure(format, videoReader.getSurface(), null, 0);
+                videoCodec.start();
+                return true;
+            } catch (Exception e) {
+                videoCodecStopLocked();
+                return false;
+            }
+        }
+    }
+
+    public static void videoCodecStop() {
+        synchronized (VIDEO_LOCK) {
+            videoCodecStopLocked();
+        }
+    }
+
+    private static void videoCodecStopLocked() {
+        if (videoCodec != null) {
+            try { videoCodec.stop(); } catch (RuntimeException ignored) {}
+            try { videoCodec.release(); } catch (RuntimeException ignored) {}
+            videoCodec = null;
+        }
+        if (videoReader != null) {
+            videoReader.close();
+            videoReader = null;
+        }
+    }
+
+    /**
+     * Feed one Annex B sample at ptsUs and take every frame it frees, as
+     * length-prefixed records: int32 length, int32 width, int32 height,
+     * int64 ptsUs, then packed I420 (Y, then U, then V at half size).
+     * Null when the decoder is gone or refuses the sample.
+     */
+    public static byte[] videoCodecDecode(byte[] annexB, long ptsUs) {
+        synchronized (VIDEO_LOCK) {
+            if (videoCodec == null) return null;
+            try {
+                int in = videoCodec.dequeueInputBuffer(20_000);
+                if (in >= 0) {
+                    ByteBuffer input = videoCodec.getInputBuffer(in);
+                    if (input == null || annexB.length > input.capacity()) return null;
+                    input.clear();
+                    input.put(annexB);
+                    videoCodec.queueInputBuffer(in, 0, annexB.length, ptsUs, 0);
+                }
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                for (;;) {
+                    int index = videoCodec.dequeueOutputBuffer(info, 20_000);
+                    if (index == MediaCodec.INFO_TRY_AGAIN_LATER) break;
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
+                    if (index < 0) continue;
+                    boolean render = info.size > 0;
+                    videoCodec.releaseOutputBuffer(index, render);
+                    if (!render) continue;
+                    Image image = videoReader.acquireLatestImage();
+                    if (image == null) continue;
+                    try {
+                        byte[] frame = packI420(image);
+                        ByteBuffer header = ByteBuffer.allocate(20);
+                        header.putInt(frame.length + 16);
+                        header.putInt(image.getCropRect().width());
+                        header.putInt(image.getCropRect().height());
+                        header.putLong(info.presentationTimeUs);
+                        out.write(header.array());
+                        out.write(frame);
+                    } finally {
+                        image.close();
+                    }
+                }
+                return out.toByteArray();
+            } catch (Exception e) {
+                videoCodecStopLocked();
+                return null;
+            }
+        }
+    }
+
+    /** An Image's YUV_420_888 planes as packed I420 over its crop rectangle. */
+    private static byte[] packI420(Image image) {
+        Rect crop = image.getCropRect();
+        int w = crop.width(), h = crop.height();
+        byte[] out = new byte[w * h * 3 / 2];
+        Image.Plane[] planes = image.getPlanes();
+        int at = 0;
+        for (int plane = 0; plane < 3; plane++) {
+            int pw = plane == 0 ? w : w / 2;
+            int ph = plane == 0 ? h : h / 2;
+            int left = plane == 0 ? crop.left : crop.left / 2;
+            int top = plane == 0 ? crop.top : crop.top / 2;
+            ByteBuffer buffer = planes[plane].getBuffer();
+            int rowStride = planes[plane].getRowStride();
+            int pixelStride = planes[plane].getPixelStride();
+            for (int row = 0; row < ph; row++) {
+                int base = (top + row) * rowStride + left * pixelStride;
+                if (pixelStride == 1) {
+                    buffer.position(base);
+                    buffer.get(out, at, pw);
+                    at += pw;
+                } else {
+                    for (int col = 0; col < pw; col++) {
+                        out[at++] = buffer.get(base + col * pixelStride);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     // ---- Keystore vault (AES-GCM; input/output Base64) ----

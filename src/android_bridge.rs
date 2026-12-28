@@ -113,6 +113,8 @@ mod imp {
         Str(&'a str),
         Bool(bool),
         Int(i32),
+        Long(i64),
+        Bytes(&'a [u8]),
     }
 
     fn with_env<T>(f: impl FnOnce(&mut JNIEnv) -> Option<T>) -> Option<T> {
@@ -140,23 +142,32 @@ mod imp {
     fn build_values<'local, 'a>(env: &mut JNIEnv<'local>, args: &[Arg], objects: &'a mut Vec<JObject<'local>>) -> Option<Vec<JValue<'local, 'a>>> {
         objects.reserve(args.len());
         for arg in args {
-            if let Arg::Str(text) = arg {
-                match env.new_string(text) {
+            match arg {
+                Arg::Str(text) => match env.new_string(text) {
                     Ok(value) => objects.push(value.into()),
                     Err(_) => {
                         let _ = env.exception_clear();
                         return None;
                     }
-                }
+                },
+                Arg::Bytes(bytes) => match env.byte_array_from_slice(bytes) {
+                    Ok(value) => objects.push(value.into()),
+                    Err(_) => {
+                        let _ = env.exception_clear();
+                        return None;
+                    }
+                },
+                _ => {}
             }
         }
         let mut object_iter = objects.iter();
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             match arg {
-                Arg::Str(_) => values.push(JValue::Object(object_iter.next()?)),
+                Arg::Str(_) | Arg::Bytes(_) => values.push(JValue::Object(object_iter.next()?)),
                 Arg::Bool(b) => values.push(JValue::Bool(if *b { 1 } else { 0 })),
                 Arg::Int(i) => values.push(JValue::Int(*i)),
+                Arg::Long(i) => values.push(JValue::Long(*i)),
             }
         }
         Some(values)
@@ -213,6 +224,26 @@ mod imp {
                 }
             };
             Some(text.to_string_lossy().into_owned())
+        })
+    }
+
+    fn call_bytes(name: &str, sig: &str, args: &[Arg]) -> Option<Vec<u8>> {
+        with_env(|env| {
+            let class = bridge_class(env)?;
+            let mut objects = Vec::new();
+            let values = build_values(env, args, &mut objects)?;
+            let result = env.call_static_method(&class, name, sig, &values);
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+                return None;
+            }
+            let object = result.ok()?.l().ok()?;
+            if object.is_null() {
+                return None;
+            }
+            let array = jni::objects::JByteArray::from(object);
+            env.convert_byte_array(&array).ok()
         })
     }
 
@@ -372,6 +403,26 @@ mod imp {
 
     pub fn release_multicast() {
         call_void("releaseMulticast", "()V", &[]);
+    }
+
+    /// The device's H.264 decoder, "name (hardware|software)", or empty.
+    pub fn video_codec_name() -> String {
+        call_string("videoCodecName", "()Ljava/lang/String;", &[]).unwrap_or_default()
+    }
+
+    /// Start the hardware H.264 decoder; `csd` is SPS/PPS in Annex B.
+    pub fn video_codec_start(width: i32, height: i32, csd: &[u8]) -> bool {
+        call_bool("videoCodecStart", "(II[B)Z", &[Arg::Int(width), Arg::Int(height), Arg::Bytes(csd)])
+    }
+
+    /// Feed one Annex B sample; the frames it frees, length-prefixed
+    /// records of width, height, pts in microseconds and packed I420.
+    pub fn video_codec_decode(annex_b: &[u8], pts_us: i64) -> Option<Vec<u8>> {
+        call_bytes("videoCodecDecode", "([BJ)[B", &[Arg::Bytes(annex_b), Arg::Long(pts_us)])
+    }
+
+    pub fn video_codec_stop() {
+        call_void("videoCodecStop", "()V", &[]);
     }
 
     pub fn keystore_encrypt(plain: &[u8]) -> Option<Vec<u8>> {
@@ -558,6 +609,16 @@ mod imp {
         false
     }
     pub fn release_multicast() {}
+    pub fn video_codec_name() -> String {
+        String::new()
+    }
+    pub fn video_codec_start(_width: i32, _height: i32, _csd: &[u8]) -> bool {
+        false
+    }
+    pub fn video_codec_decode(_annex_b: &[u8], _pts_us: i64) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn video_codec_stop() {}
     pub fn keystore_encrypt(_plain: &[u8]) -> Option<Vec<u8>> {
         None
     }
