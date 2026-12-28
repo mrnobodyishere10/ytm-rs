@@ -177,16 +177,6 @@ public class PlaybackService extends MediaBrowserService {
         result.sendResult(items);
     }
 
-    @Override
-    public void onSearch(String query, Bundle extras,
-                         Result<List<MediaBrowser.MediaItem>> result) {
-        List<MediaBrowser.MediaItem> items = new ArrayList<>();
-        for (BrowseCatalog.Song song
-                : BrowseCatalog.search(BrowseCatalog.load(this), query)) {
-            items.add(playableItem(song));
-        }
-        result.sendResult(items);
-    }
 
     private MediaBrowser.MediaItem playableItem(BrowseCatalog.Song song) {
         Bundle itemExtras = new Bundle();

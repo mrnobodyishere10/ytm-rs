@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * The songs Android Auto can browse, pushed from Rust (recently played,
@@ -76,19 +75,4 @@ final class BrowseCatalog {
         return out;
     }
 
-    /** Title/artist/album matches for voice search, best section first. */
-    static List<Song> search(List<Song> songs, String query) {
-        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        List<Song> out = new ArrayList<>();
-        if (needle.isEmpty()) return out;
-        for (String section : SECTIONS) {
-            for (Song song : songs) {
-                if (!song.section.equals(section)) continue;
-                String haystack = (song.title + " " + song.artist + " " + song.album)
-                        .toLowerCase(Locale.ROOT);
-                if (haystack.contains(needle)) out.add(song);
-            }
-        }
-        return out;
-    }
 }
