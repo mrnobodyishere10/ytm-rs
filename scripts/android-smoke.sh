@@ -122,6 +122,7 @@ while :; do
   FOCUS_WAITED=$((FOCUS_WAITED + 3))
 done
 echo "window focus after ~${FOCUS_WAITED}s: ${FOCUS:-unknown}"
+ANR_SEEN=0
 a11y_dump_round() {
   for try in 1 2 3 4 5 6 7 8 9 10; do
     DUMP_OUT=$(adb shell uiautomator dump /sdcard/a11y-dump.xml 2>&1) || true
@@ -160,11 +161,21 @@ for node in re.findall(r"<node[^>]*>", xml):
 PYEOF3
 )
       [ -n "$TAP" ] && adb shell input tap $TAP || true
-      # Run #128: the dialog was still the whole dump after the Wait tap
-      # and both dump rounds. Give the app longer to recover and bring it
-      # to the front again before the next dump; the labelled-navigation
-      # assertion below is unchanged.
+      ANR_SEEN=$((ANR_SEEN + 1))
+      # Runs #128/#129: the dialog was still the whole dump after the
+      # Wait tap and both dump rounds, although the app had logged its
+      # layout and pushed its browse catalog seconds after launch -- the
+      # emulator's ANR watchdog, not a blocked start. Wait longer and
+      # bring the app forward; on a second sighting, relaunch it once
+      # (as the layout wait already does) and keep dumping. The
+      # labelled-navigation assertion below is unchanged either way.
       sleep 8
+      if [ "$ANR_SEEN" -ge 2 ]; then
+        echo "ANR dialog again; relaunching the app once"
+        adb shell am force-stop rs.ytm.android || true
+        sleep 3
+        ANR_SEEN=0
+      fi
       adb shell am start -n rs.ytm.android/.MainActivity >/dev/null 2>&1 || true
       sleep 5
       continue
