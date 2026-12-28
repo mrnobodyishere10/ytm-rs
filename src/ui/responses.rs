@@ -178,7 +178,16 @@ impl App {
         }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
-                AudioEvent::Started { generation } => self.queue.confirm_playback(generation),
+                AudioEvent::Started { generation } => {
+                    // The song actually sounding, for the device log: a
+                    // start that never reaches the output device confirms
+                    // nothing, and this line is the smoke test's proof a
+                    // song played (and which one the queue advanced to).
+                    if let Some(t) = self.current() {
+                        log::info!("playback: started {}", t.id);
+                    }
+                    self.queue.confirm_playback(generation);
+                }
                 AudioEvent::Finished { generation } if generation == self.generation && self.jam.guest() => self.listening.end(crate::history::End::Done),
                 AudioEvent::Finished { generation } if generation == self.generation && self.sleep == Some(Sleep::SongEnd) => {
                     self.left_at_end();
