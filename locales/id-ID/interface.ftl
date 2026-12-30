@@ -126,3 +126,5 @@ ui-newest-first = Terbaru lebih dahulu
 ui-oldest-first = Terlama lebih dahulu
 ui-recent = Baru-baru ini
 ui-preview-album-cover = Pratinjau sampul album
+ui-plays = Jumlah putar
+ui-remove-recognized = Hapus dari lagu yang dikenali

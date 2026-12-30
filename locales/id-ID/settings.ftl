@@ -73,10 +73,26 @@ settings-pick-up-queue = Ambil antrean dari perangkat lain
 settings-pick-up-queue-desc = Saat tidak ada yang diputar di sini, ambil antrean yang terakhir diputar di ponsel atau tempat lain, dalam keadaan dijeda. Memerlukan Premium.
 settings-resume-on-open = Lanjutkan pemutaran saat aplikasi dibuka
 settings-resume-on-open-desc = Putar lagu terakhir dari tempat Anda berhenti, juga saat aplikasi dimulai di baki saat Anda masuk ke komputer.
+settings-shuffle-mode = Mode acak
+settings-shuffle-mode-desc = Seimbang menyebar artis dan album secara merata di sepanjang antrean. Acak murni mengacak biasa tanpa mengatur jarak antar artis.
+settings-shuffle-mode-balanced = Seimbang
+settings-shuffle-mode-random = Acak murni
 settings-shuffle-unplayed-albums = Acak hanya trek album yang belum diputar
 settings-shuffle-unplayed-albums-desc = Saat Anda menyalakan acak selama album, hanya trek yang belum mulai diputar di antrean ini yang diacak berikutnya.
 settings-smart-shuffle = Acak pintar
-settings-smart-shuffle-desc = Saat acak, lagu yang mirip dengan yang lagi diputar diselipkan, satu setiap tiga lagu. Hilang lagi jika acaknya dimatikan.
+settings-smart-shuffle-desc = Izinkan beralih ke Acak cerdas, yang menyelipkan lagu serupa pada interval tertentu. Mematikannya akan menghapus rekomendasi yang diselipkan dan menjaga tombol acak tetap 2 status.
+settings-shuffle-off = Acak nonaktif
+settings-shuffle-tip-off = Acak nonaktif (klik untuk mengacak)
+settings-shuffle-tip-off-menu = Klik untuk mengacak · Klik kanan untuk opsi
+settings-shuffle-tip-on = Acak aktif (klik untuk mematikan)
+settings-shuffle-tip-on-smart = Acak aktif (klik untuk Acak pintar)
+settings-shuffle-tip-smart = Acak pintar aktif (klik untuk mematikan)
+settings-smart-shuffle-interval = Interval acak cerdas
+settings-smart-shuffle-interval-desc = Jumlah lagu antrean yang diputar sebelum menyelipkan trek rekomendasi (bawaan: 3).
+settings-smart-shuffle-interval-songs =
+    { $count ->
+       *[other] { $count } lagu
+    }
 settings-gapless-playback = Putar tanpa jeda
 settings-gapless-playback-desc = Putar lagu berurutan tanpa jeda, untuk album dan rekaman live yang nyambung.
 settings-crossfade-songs = Crossfade lagu
@@ -94,9 +110,13 @@ settings-skip-silence-desc = Jika lagu hening selama beberapa detik di paruh akh
 settings-keep-screen-on = Biarkan layar tetap menyala saat musik diputar
 settings-keep-screen-on-desc = Saat lagu diputar, aplikasi meminta sistem agar layar tetap menyala, seperti saat memutar video musik. Bagaimanapun, musik meminta komputer agar tidak tidur.
 settings-double-click-play = Klik dua kali untuk memutar lagu
-settings-double-click-play-desc = Klik sekali pada lagu di daftar memilihnya, bukan memutarnya; klik dua kali untuk memutar.
+settings-double-click-play-desc = Klik sekali menyorot baris lagu tanpa masuk ke mode pilih; klik dua kali (atau klik ikon putar di sampul) untuk memutar. Ctrl-klik, Shift-klik, atau Pilih tetap memilih baris.
 settings-queue-up-next = Tambahkan ke antrean diputar berikutnya
 settings-queue-up-next-desc = Lagu yang ditambahkan ke antrean ditempatkan di depan lagu playlist dan putar otomatis yang tersisa, sesuai urutan Anda menambahkannya.
+settings-keep-queued-on-play = Pertahankan lagu antrean saat memutar yang lain
+settings-keep-queued-on-play-desc = Pertahankan trek yang ditambahkan dengan Putar berikutnya atau Tambahkan ke antrean di depan playlist, album, atau lagu baru alih-alih menghapusnya.
+settings-hide-disconnected-outputs = Sembunyikan output audio yang tidak tersedia
+settings-hide-disconnected-outputs-desc = Sembunyikan output audio HDMI dan DisplayPort yang terputus tanpa monitor terpasang.
 settings-hide-explicit-songs = Sembunyikan lagu eksplisit
 settings-hide-explicit-songs-desc = Lagu bertanda E tidak ditampilkan di daftar lagu, hasil pencarian, antrean, dan putar otomatis. Lagu yang sedang diputar tetap dilanjutkan hingga selesai.
 settings-hidden-artists = Artis tersembunyi
@@ -214,7 +234,7 @@ settings-0-db = 0 dB
 ## Speed and effects
 
 settings-playback-speed = Kecepatan dan efek
-settings-playback-speed-desc = Putar lagu lebih cepat atau lebih lambat, dalam kunci nada lain, atau dengan reverb atau bass lebih banyak, juga dari tombol di bilah pemutar. Lirik tetap sinkron. Kembali normal setiap kali Aeri dimulai, kecuali untuk lagu yang Anda minta diingat.
+settings-playback-speed-desc = Putar lagu lebih cepat atau lebih lambat, dalam kunci nada lain, dengan reverb atau bass lebih kuat, juga dari tombol di bilah pemutar. Lirik tetap sinkron. Kembali normal setiap kali Aeri dimulai, kecuali untuk lagu yang Anda minta diingat.
 settings-speed = Kecepatan
 settings-podcast-speed = Kecepatan podcast
 settings-podcast-speed-desc = Episode podcast diputar dengan kecepatan ini dan tetap tersimpan saat Aeri dibuka lagi. Kecepatan di bilah pemutar mengubahnya saat episode diputar.
@@ -367,6 +387,8 @@ settings-centered-search-bar = Bilah pencarian di tengah
 settings-centered-search-bar-desc = Letakkan kotak pencarian di tengah bilah atas, bukan di samping tombol navigasi.
 settings-artist-column = Kolom artis di daftar lagu
 settings-artist-column-desc = Tampilkan artis di kolomnya sendiri pada daftar lagu yang lebar, bukan di bawah judul.
+settings-playlist-track-numbers = Nomor trek di playlist
+settings-playlist-track-numbers-desc = Tampilkan nomor posisi setiap lagu di sebelah kiri sampulnya pada playlist.
 settings-hide-covers = Sembunyikan sampul album
 settings-hide-covers-desc = Biarkan setiap sampul sebagai ubin netral tanpa memuatnya, sehingga latar belakang dan warna aksen berasal dari tema, bukan dari lagu.
 settings-animated-background = Latar belakang bergerak
@@ -385,6 +407,10 @@ settings-high-refresh = Laju penyegaran tinggi
 settings-high-refresh-desc = Pemutaran dan animasi berjalan secepat layar Anda menyegarkan, seperti 120 fps. Memakai daya lebih saat jendela terlihat.
 settings-smooth-scrolling = Gulir halus
 settings-smooth-scrolling-desc = Putaran roda tetikus meluncur halus. Jika mati, setiap langkah langsung bergulir. Panel sentuh menggulir sama saja dalam kedua kondisi.
+settings-always-show-scrollbars = Selalu tampilkan bilah gulir
+settings-always-show-scrollbars-desc = Tampilkan bilah gulir meskipun pada tema yang menyembunyikannya.
+settings-compact-collection-actions = Tombol header playlist ringkas
+settings-compact-collection-actions-desc = Gunakan tombol ikon untuk Koleksi dan Unduh, pindahkan Pilih dan Radio ke menu tambahan, serta letakkan kotak cari dan Urutkan di baris tersendiri di atas daftar lagu.
 settings-rubber-band-scrolling = Gulir karet gelang
 settings-rubber-band-scrolling-desc = Halaman tertarik melewati atas atau bawahnya lalu memantul kembali. Jika mati, gulir berhenti di ujungnya.
 settings-flat-background = Latar datar
@@ -394,6 +420,8 @@ settings-frosted-glass = Kaca buram
 settings-frosted-glass-desc = Menu dan bilah melayang mengaburkan apa yang ada di belakangnya, di tema yang memakainya. Jika mati, tampilannya sedikit lebih solid.
 settings-up-next-beside-lyrics = Berikutnya di samping lirik
 settings-up-next-beside-lyrics-desc = Di Sedang diputar, tombol Lirik dan Antrean (dan L dan Q) dapat menyala bersama, dengan antrean dalam kolom di samping lirik. Butuh jendela lebar, dan tema yang menampilkan sampul di samping lirik.
+settings-lyrics-hide-bar = Sembunyikan bilah pemutar saat lirik tampil
+settings-lyrics-hide-bar-desc = Di Sedang diputar, bilah akan bergeser menghilang saat lirik ditampilkan. Arahkan kursor ke bagian bawah jendela untuk menampilkannya lagi.
 settings-classic-title-bar = Bilah judul klasik
 settings-classic-title-bar-desc = Tombol jendela kotak di kanan atas, bukan di lekukan. Tombol Sedang diputar dan tombol akun ada di sampingnya.
 settings-pulse-with-the-music = Berdenyut ikut musik
@@ -426,7 +454,6 @@ settings-auto-mini-player-desc = Saat Anda beralih ke aplikasi lain, jendela men
 settings-pill-mini-player = Mini player model pil
 settings-mini-autohide = Sembunyikan kontrol otomatis
 settings-mini-swipe = Geser ke sudut
-settings-mini-swipe-desc = Gesekan dua jari di touchpad di atas mini player mengirimnya ke sudut layar, bukan mengubah volume.
 settings-mini-autohide-desc = Di mode lirik, bilah atas dan kontrol pemutar masuk, tinggal liriknya. Mereka kembali saat Anda menunjuk mini player.
 settings-mini-next-line = Tampilkan baris lirik berikutnya
 settings-mini-next-line-desc = Tampilkan baris berikutnya di bawah baris saat ini dengan warna lebih redup saat kedua baris muat.
@@ -474,6 +501,8 @@ settings-app-icon-warp = Warp
 
 settings-stream-deck = Stream Deck
 settings-stream-deck-desc = Izinkan plugin Stream Deck di komputer ini untuk mengontrol pemutaran.
+settings-stream-deck-playlists = Kelola playlist
+settings-stream-deck-playlists-desc = Izinkan plugin Stream Deck atau pengontrol lain melihat daftar playlist Anda dan menambahkan lagu ke dalamnya.
 # The heading above Aeri Link, the direct connection with Aeri on a phone. The phone's own help calls it by this name.
 settings-link-phone = Aeri di ponsel Anda
 # A name, like the app's own.
@@ -532,6 +561,11 @@ settings-link-sources-added =
     { $count ->
        *[other] { $count } sumber ditambahkan dari { $name }. Sudah aktif, tetapi tidak dipakai untuk unduhan.
     }
+settings-link-share-plays = Bagikan riwayat pemutaran saya dengan { $name }
+settings-link-share-plays-desc = Mengirim pemutaran dari riwayat Anda ke { $name } dan menerima miliknya melalui koneksi terenkripsi. Nonaktif hingga Anda mengaktifkannya di sini dan di { $name }, karena riwayat yang sudah digabung sulit dipisahkan lagi.
+settings-link-sync = Sinkronkan sekarang
+settings-link-sync-desc = Kirim perubahan di sini ke ponsel dan minta perubahan di sana sekarang juga, tanpa menunggu otomatis.
+settings-link-sync-done = Semua yang disinkronkan sudah diperiksa dan diberitahukan ke ponsel.
 settings-lastfm-connected = Lagu yang Anda putar di-scrobble ke profil { $name }.
 settings-lastfm-allow = Izinkan Aeri di halaman Last.fm yang terbuka di browser Anda.
 # After "Last.fm: ", when signing in wasn't allowed on that page in time.
@@ -590,7 +624,7 @@ settings-window-on-top-desc = Jendela penuh tetap di atas jendela lain. Mini pla
 settings-open-on = Halaman awal
 settings-open-on-desc = Halaman awal saat aplikasi dibuka. Tab di Koleksi butuh Anda masuk dulu, kecuali Unduhan; jika belum masuk, aplikasi dibuka di Beranda.
 settings-home = Beranda
-settings-close-to-tray-desc-linux = Menyimpan ikon di tray. Mengklik × menyembunyikan jendela ke tray dan musik tetap diputar. Klik ikon untuk menampilkan atau menyembunyikan jendela, atau gunakan menunya untuk menampilkan, menyembunyikan, atau keluar. Di beberapa desktop seperti GNOME, klik membuka menu. Mengklik lagu pada kontrol media sistem juga menampilkan jendela kembali, dan Ctrl+Q keluar.
+settings-close-to-tray-desc-linux = Menyimpan ikon di tray. Mengklik × menyembunyikan jendela ke tray dan musik tetap diputar. Klik ikon untuk menampilkan atau menyembunyikan jendela, atau gunakan menunya untuk menampilkan, menyembunyikan, atau keluar. Di beberapa desktop seperti GNOME, klik membuka menu. Roda gulir mouse di atas ikon mengubah volume, jika desktop mendukungnya. Mengklik lagu pada kontrol media sistem juga menampilkan jendela kembali, dan Ctrl+Q keluar.
 settings-close-to-tray-desc = Menyimpan ikon di tray. Mengklik × menyembunyikan jendela ke tray dan musik tetap diputar. Klik ikon untuk menampilkan atau menyembunyikan jendela, atau klik kanan untuk menyembunyikan, menampilkan, atau keluar.
 settings-close-to-tray = Tutup ke tray
 settings-autostart = Buka saat masuk
@@ -659,6 +693,12 @@ settings-no-opus = Jika lagu tidak punya Opus
 settings-no-opus-desc = Beberapa lagu hanya ada dalam AAC.
 settings-no-opus-aac = Simpan sebagai AAC
 settings-no-opus-skip = Lewati
+settings-opus-as-ogg = Simpan unduhan Opus sebagai .ogg
+settings-opus-as-ogg-desc = Gunakan ekstensi file .ogg alih-alih .opus agar lebih kompatibel dengan pemutar lain. Tidak ada konversi; audio, sampul, metadata, dan lirik tetap sama persis.
+settings-opus-as-ogg-prompt = Ubah nama { $count } file .opus yang sudah ada menjadi .ogg juga?
+settings-opus-as-ogg-rename = Ubah nama sekarang
+settings-opus-as-ogg-keep = Tetap sebagai .opus
+settings-opus-as-ogg-renamed = Berhasil mengubah nama { $count } file .opus menjadi .ogg.
 
 ## Network
 
@@ -742,6 +782,7 @@ settings-audio-cache-limit = Ruang untuk lagu yang diputar
 # How much the songs kept on disk take up, of the most they may. { $used } and { $limit } are sizes, such as 312 MB and 2 GB.
 settings-audio-cache-used = { $used } dari { $limit } terpakai
 settings-history = Simpan riwayat dengar
+settings-history-desc = Mencatat apa yang Anda putar dan seberapa lama Anda mendengarkannya untuk statistik Anda. Tetap di komputer ini kecuali Anda membagikannya ke ponsel lewat Aeri Link. Jika dimatikan, tidak ada yang baru dicatat.
 settings-history-data = Riwayat dengar
 settings-clear-history = Hapus riwayat
 settings-export-history = Ekspor riwayat
@@ -852,3 +893,31 @@ settings-updates-android-downloading = Mengunduh build { $build }… { $percent 
 settings-updates-android-ready = Build { $build } sudah diunduh dan terverifikasi. Android akan meminta izin sebelum memasang.
 settings-updates-android-download = Unduh pembaruan
 settings-updates-android-install = Pasang pembaruan
+settings-smart-shuffle-interval = Interval acak pintar
+settings-smart-shuffle-interval-desc = Jumlah lagu antrean yang diputar sebelum mencampurkan lagu rekomendasi (bawaan: 3).
+settings-smart-shuffle-interval-songs =
+    { $count ->
+        [one] { $count } lagu
+       *[other] { $count } lagu
+    }
+settings-keep-queued-on-play = Pertahankan lagu antrean saat memutar yang lain
+settings-keep-queued-on-play-desc = Pertahankan lagu yang ditambahkan lewat Putar berikutnya atau Tambah ke antrean di depan playlist, album, atau lagu baru, bukan menghapusnya.
+settings-playlist-track-numbers = Nomor lagu di playlist
+settings-playlist-track-numbers-desc = Tampilkan nomor posisi tiap lagu di kiri sampulnya di playlist.
+settings-lyrics-hide-bar = Sembunyikan bar pemutar di lirik
+settings-lyrics-hide-bar-desc = Di Sedang Diputar, bar bergeser pergi selagi lirik tampil. Arahkan ke bagian bawah jendela untuk membawanya kembali.
+settings-stream-deck-playlists = Kelola playlist
+settings-stream-deck-playlists-desc = Izinkan plugin Stream Deck atau pengendali lain melihat playlist-mu dan menambahkan lagu ke dalamnya.
+settings-link-share-plays = Bagikan riwayat dengarku dengan { $name }
+settings-link-share-plays-desc = Mengirim putaran riwayatmu ke { $name }, dan menerima miliknya, lewat koneksi terenkripsi. Mati sampai kamu menyalakannya, di sini dan di { $name }, karena riwayat yang sudah bergabung sulit dipisahkan lagi.
+settings-link-sync = Sinkronkan sekarang
+settings-link-sync-desc = Kirim ke ponsel apa yang berubah di sini, dan minta apa yang berubah di sana, sekarang juga, bukan menunggu saat terjadi.
+settings-link-sync-done = Semua yang tersinkron sudah diperiksa, dan ponsel sudah diberi tahu.
+settings-history-desc = Mencatat apa yang kamu putar dan berapa lama kamu mendengarnya, untuk statistik dengarmu. Tetap di perangkat ini kecuali kamu membagikannya ke ponsel lewat Aeri Link. Dimatikan, tidak ada yang baru dicatat.
+settings-lyrics-sources-no-key = Better Lyrics, BiniLyrics, QQ Music (Portato), dan KuGou (Legato) hanya bekerja di rilis resmi Aeri. Sumber lain juga bekerja di sini.
+settings-np-playlist = Tautan playlist di Sedang Diputar
+settings-np-playlist-desc = Saat Berikutnya disembunyikan, tampilkan playlist di header. Ketuk namanya untuk menemukan lagu saat ini.
+settings-mini-scroll-action = Aksi gulir
+settings-mini-scroll-action-desc = Apa yang dilakukan menggulir di atas mini player.
+settings-mini-scroll-volume = Volume
+settings-mini-scroll-seek = Geser lagu

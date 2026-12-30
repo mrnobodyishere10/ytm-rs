@@ -59,3 +59,4 @@ recognize-cancel = Batal
 recognize-dismiss = Tutup
 toast-lyrics-saved = Lirik disimpan
 toast-lyrics-reset-failed = Tidak dapat mengatur ulang lirik
+recognize-microphone = Mikrofon tidak bisa dibuka. Izinkan akses mikrofon lalu coba lagi.

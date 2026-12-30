@@ -128,3 +128,6 @@ dialog-pair-phone-address =
         [1] Jika perangkat ini tidak tercantum di ponsel Anda, ketik alamat ini di sana: { $address }
        *[other] Jika perangkat ini tidak tercantum di ponsel Anda, ketik salah satu alamat ini di sana: { $address }
     }
+dialog-clear-recognized-title = Hapus lagu yang dikenali?
+dialog-clear-recognized-body = Daftar lagu yang kamu kenali dihapus dari perangkat ini. Ini tidak bisa dibatalkan.
+dialog-clear-recognized = Hapus lagu yang dikenali
