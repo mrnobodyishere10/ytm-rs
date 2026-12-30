@@ -428,6 +428,16 @@ mod tests {
     }
 
     #[test]
+    fn indonesian_defines_every_english_message() {
+        // The fork's home language stays complete: a new English message lands with its
+        // Indonesian one, instead of falling back silently on the phone.
+        let english = defined_ids("en-US").into_iter().collect::<std::collections::HashSet<_>>();
+        let indonesian = defined_ids("id-ID").into_iter().collect::<std::collections::HashSet<_>>();
+        let missing: Vec<_> = english.difference(&indonesian).collect();
+        assert!(missing.is_empty(), "not in locales/id-ID: {missing:?}");
+    }
+
+    #[test]
     fn every_languages_files_read_as_written() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         for lang in std::fs::read_dir(&root).unwrap().flatten() {
@@ -578,18 +588,24 @@ mod tests {
         assert_eq!(upper_in("de", "Schließen"), "SCHLIESSEN");
     }
 
-    /// Recap hands over an hour of the 12-hour clock; Turkish writes the 24-hour one.
+    /// Recap hands over an hour of the 12-hour clock; these languages write the 24-hour one.
     #[test]
-    fn turkish_hours_are_of_the_24_hour_clock() {
-        for (id, h, expected) in [("recap-hour-am", 12, "00:00"), ("recap-hour-am", 9, "09:00"), ("recap-hour-am", 10, "10:00"), ("recap-hour-pm", 12, "12:00"), ("recap-hour-pm", 1, "13:00"), ("recap-hour-pm", 11, "23:00")] {
-            assert_eq!(lookup("tr-TR", id, Some(&FluentArgs::from_iter([("h", arg(h))]))), expected);
+    fn hours_are_of_the_24_hour_clock_where_people_write_it() {
+        for lang in ["de-DE", "es-ES", "he-IL", "id-ID", "it-IT", "nl-NL", "pl-PL", "pt-BR", "pt-PT", "ro-RO", "ru-RU", "th-TH", "tr-TR", "uk-UA"] {
+            for (id, h, expected) in [("recap-hour-am", 12, "00:00"), ("recap-hour-am", 9, "09:00"), ("recap-hour-am", 10, "10:00"), ("recap-hour-pm", 12, "12:00"), ("recap-hour-pm", 1, "13:00"), ("recap-hour-pm", 11, "23:00")] {
+                assert_eq!(lookup(lang, id, Some(&FluentArgs::from_iter([("h", arg(h))]))), expected, "{lang}");
+            }
         }
     }
 
+    /// French writes the 24-hour clock too, and counts zero in the singular.
     #[test]
-    fn indonesian_hours_are_of_the_24_hour_clock() {
-        for (id, h, expected) in [("recap-hour-am", 12, "00:00"), ("recap-hour-am", 9, "09:00"), ("recap-hour-am", 10, "10:00"), ("recap-hour-pm", 12, "12:00"), ("recap-hour-pm", 1, "13:00"), ("recap-hour-pm", 11, "23:00")] {
-            assert_eq!(lookup("id-ID", id, Some(&FluentArgs::from_iter([("h", arg(h))]))), expected);
+    fn french_hours_and_zero_are_written_the_french_way() {
+        for (id, h, expected) in [("recap-hour-am", 12, "0\u{a0}h"), ("recap-hour-am", 9, "9\u{a0}h"), ("recap-hour-pm", 12, "12\u{a0}h"), ("recap-hour-pm", 1, "13\u{a0}h"), ("recap-hour-pm", 11, "23\u{a0}h")] {
+            assert_eq!(lookup("fr-FR", id, Some(&FluentArgs::from_iter([("h", arg(h))]))), expected);
+        }
+        for (n, expected) in [(0, "0 jour"), (1, "1 jour"), (2, "2 jours")] {
+            assert_eq!(lookup("fr-FR", "recap-days", Some(&FluentArgs::from_iter([("n", arg(n))]))), expected);
         }
     }
 

@@ -45,6 +45,7 @@ mod images;
 mod jam;
 mod japanese;
 mod innertube;
+mod h264;
 mod jsc;
 mod heatmap;
 mod history;
@@ -407,6 +408,10 @@ fn app_main(#[cfg(target_os = "android")] android_app: android_activity::Android
                 // eframe sets only the small icon; the taskbar button wants the big one.
                 appicon::set_window_icon(appicon::get(appicon::load(backend.data_dir())));
             }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = cc.winit_window().map(Arc::downgrade) {
+                fullscreen::set_linux_shape(move |rect| window.upgrade().is_some_and(|w| w.set_input_region(rect).is_ok()));
+            }
             #[cfg(target_os = "macos")]
             if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc)
                 && let raw_window_handle::RawWindowHandle::AppKit(h) = h.as_raw()
@@ -733,8 +738,7 @@ fn trim_heap_periodically() {
         .name("heap-trim".into())
         .spawn(|| loop {
             std::thread::sleep(std::time::Duration::from_secs(180));
-            // SAFETY: takes no pointers; glibc locks each heap while it trims it.
-            unsafe { libc::malloc_trim(0) };
+            trim::heap();
         })
         .ok();
 }
