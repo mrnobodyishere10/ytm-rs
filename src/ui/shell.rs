@@ -226,6 +226,9 @@ pub fn background_clock(app: &mut App, now: f64) {
     app.last_frame = now;
     // A theme's turning or pulsing cover keeps the wall clock's pace (paused too), times Background speed.
     app.layer_time += elapsed * app.bg_speed as f64;
+    if app.anim_bg && app.playing() {
+        app.drift_time += dt * app.bg_speed as f64;
+    }
     let b = &app.look().background;
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
     if app.anim_bg && animated && app.playing() {
@@ -375,11 +378,12 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
 
 /// A theme's soft light: an ellipse of colour fading out. Six triangles' worth of rings,
 /// so it costs next to nothing to draw.
-pub fn overlay_light(painter: &egui::Painter, area: Rect, o: &crate::preset::Overlay, accent: Color32) {
+/// `drift` is how far it has floated from its place, in fractions of `area`.
+pub fn overlay_light(painter: &egui::Painter, area: Rect, o: &crate::preset::Overlay, drift: [f32; 2], accent: Color32) {
     const STEPS: usize = 40;
     const RINGS: [(f32, f32); 4] = [(0.0, 1.0), (0.4, 0.55), (0.72, 0.18), (1.0, 0.0)];
     let color = theme::with_alpha(crate::preset::paint(&o.color, accent), o.alpha);
-    let c = area.min + vec2(area.width() * o.x, area.height() * o.y);
+    let c = area.min + vec2(area.width() * (o.x + drift[0]), area.height() * (o.y + drift[1]));
     let (rx, ry) = (area.width() * o.rx, area.height() * o.ry);
     let mut m = egui::Mesh::default();
     for &(t, a) in &RINGS {
@@ -834,9 +838,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let card_h = |h: f32| 6.0 + ui.spacing().item_spacing.y + h;
     let divider_h = if item.hide_divider { 0.0 } else { 1.0 + 16.0 + ui.spacing().item_spacing.y };
     let bottom_h = nav_h + 8.0 + divider_h + if transferring { card_h(58.0) } else { 0.0 } + if ready.is_some() { card_h(52.0) } else { 0.0 };
-    // The Library page asks to sign in itself (all but Downloads, which needs no account): two
+    // The Library page asks to sign in itself (all but what's on this computer, which needs no account): two
     // prompts side by side would be one too many.
-    let asks = !app.logged_in && !matches!(&p, Page::Library(tab) if *tab != LibTab::Downloads);
+    let asks = !app.logged_in && !matches!(&p, Page::Library(tab) if !tab.on_this_computer());
     let ask = asks.then(|| {
         let note_h = widgets::galley_wrapped(ui, crate::tr!("nav-sign-in-playlists"), egui::TextStyle::Body.resolve(ui.style()), theme::text_dim(), ui.available_width(), usize::MAX).size().y;
         sign_in_room(ui.available_height() - bottom_h - ui.spacing().item_spacing.y, note_h + ui.spacing().item_spacing.y + 8.0, if t < 0.5 { 38.0 } else { nav_h }, t, divider_h)
@@ -2125,12 +2129,13 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         use super::pages as p;
         use crate::audio::tempo::{MAX_SEMITONES, MAX_SPEED, MIN_SPEED};
-        widgets::menu_body(ui, 248.0);
-        let pad = 10.0;
-        ui.add_space(6.0);
+        use crate::audio::reverb::RoomSize;
+        let back = crate::tr!("ui-back-normal");
+        widgets::menu_body(ui, card_width(ui, &[&Vibe::ALL.map(Vibe::label)[..2], &Vibe::ALL.map(Vibe::label)[2..], &RoomSize::ALL.map(RoomSize::label), &[back]]));
+        ui.add_space(CARD_PAD);
         if let Some(why) = unused {
             ui.horizontal(|ui| {
-                ui.add_space(pad);
+                ui.add_space(CARD_PAD);
                 ui.add(egui::Label::new(egui::RichText::new(why).font(theme::regular(12.5)).color(theme::text_dim())).wrap());
             });
             ui.add_space(6.0);
@@ -2140,7 +2145,7 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             for pair in Vibe::ALL.chunks(2) {
                 card_chips(ui, pair, |v| (v.label(), v.tempo(now) == now), |v| app.set_tempo(v.tempo(now)));
                 // As far apart as the chips beside each other.
-                ui.add_space(4.0);
+                ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
             }
             ui.add_space(4.0);
             tempo_slider(ui, crate::tr!("settings-speed"), &p::times(if jam { 1.0 } else { app.speed }), &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), 1.0);
@@ -2155,11 +2160,14 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             tempo_slider(ui, crate::tr!("settings-reverb"), &p::effect_amount(app.reverb), &mut reverb, (0.0, 100.0, 5.0), 0.0);
             app.reverb = reverb.round() as u8;
             let now = app.reverb_room;
-            card_chips(ui, &crate::audio::reverb::RoomSize::ALL, |room| (room.label(), room == now), |room| app.reverb_room = room);
-            widgets::menu_divider(ui);
+            card_chips(ui, &RoomSize::ALL, |room| (room.label(), room == now), |room| app.reverb_room = room);
+            ui.add_space(8.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(line.shrink2(vec2(CARD_PAD, 0.0)), 0.0, theme::glass_panel(0.08));
+            ui.add_space(2.0);
             ui.add_enabled_ui(app.current().is_some(), |ui| {
                 let mut on = remembered;
-                if p::switch_row(ui, icon::MUSIC, &mut on, crate::tr!("player-remember-song"), None).changed() {
+                if card_switch(ui, &mut on, crate::tr!("player-remember-song")).changed() {
                     app.set_song_remembered(on);
                 }
             });
@@ -2169,35 +2177,93 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
                 if normal {
                     ui.multiply_opacity(0.4);
                 }
-                if widgets::menu_action(ui, Some(icon::HISTORY), crate::tr!("ui-back-normal")) {
+                let mut reset = false;
+                card_chips(ui, &[()], |()| (back, false), |()| reset = true);
+                if reset {
                     app.set_tempo(app.sound().tempo.normal());
+                    ui.close();
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(CARD_PAD);
     });
 }
 
-/// A row of the speed card's chips, sharing the sliders' width: `look` is one's label and
-/// whether it's the one set.
+/// The speed card's room on each side, inside the menu's own: everything in it starts and
+/// ends there.
+const CARD_PAD: f32 = 10.0;
+/// Between chips, beside each other and in rows.
+const CARD_GAP: f32 = 6.0;
+
+/// How wide the speed card is for these rows of chips: with each row's chips alike as long as
+/// that's not too wide, else wide enough for their labels.
+fn card_width(ui: &Ui, rows: &[&[&str]]) -> f32 {
+    let need = |row: &&[&str]| {
+        let widths: Vec<f32> = row.iter().map(|label| widgets::chip_width(ui, label)).collect();
+        let around = CARD_GAP * (row.len() - 1) as f32 + CARD_PAD * 2.0;
+        let alike = widths.iter().copied().fold(0.0, f32::max) * row.len() as f32 + around;
+        if alike <= 300.0 { alike } else { widths.iter().sum::<f32>() + around }
+    };
+    rows.iter().map(need).fold(248.0, f32::max).ceil()
+}
+
+/// A row's `room` shared out: alike, but for the ones whose label `needs` more than that.
+fn share_out(needs: &[f32], room: f32) -> Vec<f32> {
+    let mut wide = vec![false; needs.len()];
+    loop {
+        let taken: f32 = needs.iter().zip(&wide).filter(|(_, w)| **w).map(|(n, _)| n).sum();
+        let each = (room - taken) / wide.iter().filter(|w| !**w).count().max(1) as f32;
+        match (0..needs.len()).find(|&i| !wide[i] && needs[i] > each + 0.01) {
+            Some(i) => wide[i] = true,
+            None => return needs.iter().zip(wide).map(|(n, w)| if w { *n } else { each }).collect(),
+        }
+    }
+}
+
+/// A row of the speed card's chips, as wide together as the sliders: `look` is one's label
+/// and whether it's the one set.
 fn card_chips<T: Copy>(ui: &mut Ui, all: &[T], look: impl Fn(T) -> (&'static str, bool), mut pick: impl FnMut(T)) {
-    let (pad, gap) = (10.0, 6.0);
     ui.horizontal(|ui| {
-        ui.add_space(pad);
-        ui.spacing_mut().item_spacing.x = gap;
-        let each = (ui.available_width() - pad - gap * (all.len() - 1) as f32) / all.len() as f32;
-        for &one in all {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(CARD_PAD);
+        let needs: Vec<f32> = all.iter().map(|&one| widgets::chip_width(ui, look(one).0)).collect();
+        let room = ui.available_width() - CARD_PAD - CARD_GAP * (all.len() - 1) as f32;
+        for (i, (&one, width)) in all.iter().zip(share_out(&needs, room)).enumerate() {
+            if i > 0 {
+                ui.add_space(CARD_GAP);
+            }
             let (label, on) = look(one);
-            if widgets::chip_at_least(ui, label, on, each).clicked() {
+            if widgets::chip_at_least(ui, label, on, width).clicked() {
                 pick(one);
             }
         }
     });
 }
 
+/// A switch of the speed card's, laid out as its sliders are: the name where theirs start,
+/// the switch where they end.
+fn card_switch(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
+    const SWITCH: f32 = 32.0;
+    let text = ui.painter().layout(label.to_owned(), theme::semibold(13.5), theme::text(), ui.available_width() - CARD_PAD * 2.0 - SWITCH - 10.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), (text.size().y + 16.0).max(34.0)), Sense::click());
+    let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let value = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label));
+    let row = rect.shrink2(vec2(CARD_PAD, 0.0));
+    let at = Rect::from_center_size(pos2(row.right() - SWITCH / 2.0, row.center().y), vec2(SWITCH, 18.0));
+    super::pages::paint_switch(ui, &resp, at, value);
+    widgets::focus_ring(ui, &resp, at.expand(2.0), 11.0);
+    ui.painter().galley(pos2(row.left(), row.center().y - text.size().y / 2.0), text, theme::text());
+    resp
+}
+
 /// One of the speed card's sliders: its name and value over it.
 fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, f32, f32), home: f32) {
-    let pad = 10.0;
+    let pad = CARD_PAD;
     ui.horizontal(|ui| {
         ui.add_space(pad);
         ui.label(egui::RichText::new(name).font(theme::semibold(13.5)).color(theme::text()));
@@ -2481,11 +2547,16 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let status = app.audio.status.clone();
     let track = app.current().cloned();
     let playing = app.playing();
-    let total = status
-        .duration()
-        .map(|d| d.as_secs_f32())
-        .or(track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
-        .unwrap_or(0.0);
+    let live = app.is_live();
+    let total = if live {
+        0.0
+    } else {
+        status
+            .duration()
+            .map(|d| d.as_secs_f32())
+            .or(track.as_ref().and_then(|t| t.duration).map(|d| d as f32))
+            .unwrap_or(0.0)
+    };
     let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
 
     // The cover showing through the bar while now playing is closed, under the progress line.
@@ -2534,7 +2605,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     });
     let knob_at = pos2(knob_x(track_rect.left() + track_rect.width() * if total > 0.0 { pos / total } else { 0.0 }), edge_y + progress_px / 2.0);
     let knob_rect = Rect::from_center_size(knob_at, knob_size);
-    let always = progress_thumb && app.seek_knob_always && total > 0.0 && !app.queue_float.is_some_and(|q| q.intersects(knob_rect));
+    // Nor once the bar has slid away (`nowplaying::tuck_bar`): half of it would stay in sight.
+    let always = progress_thumb && app.seek_knob_always && total > 0.0 && app.bar_away < 1.0 && !app.queue_float.is_some_and(|q| q.intersects(knob_rect));
     let knob_resp = always.then(|| {
         let knob = egui::Area::new(ui.scope_id().with("seek-knob-hit")).order(egui::Order::Middle).constrain(false).fixed_pos(knob_rect.min).show(ui.ctx(), |ui| ui.allocate_rect(knob_rect, Sense::click_and_drag()));
         ui.ctx().move_to_top(knob.response.layer_id);
@@ -2598,7 +2670,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let open = heat.is_some() && on_bar && (was_open || alt);
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
     let heat_shown = if heat.is_some() { theme::anim_bool(ui.ctx(), "heat-shown", open, 0.2) } else { 0.0 };
-    let wave_open = wave.is_some() && !open && (app.np_open || pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged));
+    // It goes down as the bar leaves (`nowplaying::tuck_bar`), or it would stand there alone.
+    let wave_open = wave.is_some() && !open && app.bar_away <= 0.0 && (app.np_open || pointed.iter().flatten().any(|r| r.hovered()) || any(egui::Response::dragged));
     let wave_shown = if wave.is_some() { theme::anim_bool(ui.ctx(), "wave-shown", wave_open, 0.2) } else { 0.0 };
     // How far up either of them is, and how much of that takes the pointer: in now playing
     // the shape is always up, and not pointed at it leaves the page's last row its clicks.
@@ -2753,11 +2826,16 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // volume slider folds into its icon (hover to show it), then the time goes (the
     // progress line still shows it on hover). The title shortens to keep clear on the left.
     let time_c = [theme::with_alpha(theme::text_dim(), chrome.time_alpha), theme::text()];
-    let time_galley = |pos: f32, left: bool| widgets::time_galley(ui, &super::fmt_running(pos, total, left), theme::weighted(chrome.time_weight, 13.0), time_c[0]);
-    let time_g = (total > 0.0).then(|| time_galley(pos, app.time_left));
+    let time_font = theme::weighted(chrome.time_weight, 13.0);
+    let time_galley = |pos: f32, left: bool| widgets::time_galley(ui, &super::fmt_running(pos, total, left), time_font.clone(), time_c[0]);
+    let time_g = (!live && total > 0.0).then(|| time_galley(pos, app.time_left));
     // Room for the widest it gets, all the time left from the start, so neither a click on
     // the time nor its counting down folds it away or moves it.
-    let time_w = time_g.as_ref().map_or(0.0, |_| time_galley(0.0, true).size().x);
+    let time_w = if live {
+        widgets::live_badge_size(ui, time_font.clone()).x
+    } else {
+        time_g.as_ref().map_or(0.0, |_| time_galley(0.0, true).size().x)
+    };
     // Where the song starts: at the left, or just right of the left-hand transport, the
     // middle of what's left then being about the bar's.
     let art_side = chrome.thumb_px.unwrap_or(full.height() - 26.0).clamp(28.0, 64.0);
@@ -3050,7 +3128,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             _ => app.queue.current_entry().and_then(|e| e.row.clone()),
         };
         ui.data_mut(|d| d.insert_temp(row_id, row.clone()));
-        let remove = row.filter(|r| app.own_row(r).is_some()).map(widgets::PlaylistRemove::Queued);
+        let remove = row.filter(|r| app.own_row(r).is_some()).map(widgets::RemoveFrom::Queued);
         for r in &menu_on {
             widgets::context_popup(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| bar_song_menu(app, ui, t, liked, remove.as_ref()));
         }
@@ -3227,21 +3305,25 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if presp.clicked() {
         app.toggle();
     }
-    if time_under
-        && let Some(g) = time_g.clone()
-    {
-        let at = pos2(center.x - g.size().x / 2.0, center.y + 21.0);
-        // As wide as the wider of the two, so a second click lands on it too; clear of Play above.
-        let hit = Rect::from_x_y_ranges(center.x - time_w / 2.0..=center.x + time_w / 2.0, at.y.max(pr.bottom())..=at.y + g.size().y);
-        widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+    if time_under {
+        if live {
+            widgets::live_badge_at(ui, pos2(center.x, center.y + 21.0), egui::Align2::CENTER_TOP, time_font.clone(), time_c[0]);
+        } else if let Some(g) = time_g.clone() {
+            let at = pos2(center.x - g.size().x / 2.0, center.y + 21.0);
+            // As wide as the wider of the two, so a second click lands on it too; clear of Play above.
+            let hit = Rect::from_x_y_ranges(center.x - time_w / 2.0..=center.x + time_w / 2.0, at.y.max(pr.bottom())..=at.y + g.size().y);
+            widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+        }
     }
-    if time_over
-        && let Some(g) = time_g.clone()
-    {
-        let at = pos2(line.center().x - g.size().x / 2.0, edge_y - g.size().y - 3.0);
-        // Clear of the progress line's target below, which a press there drags.
-        let hit = Rect::from_x_y_ranges(line.center().x - time_w / 2.0..=line.center().x + time_w / 2.0, at.y..=(at.y + g.size().y).min(bar_hit.top()));
-        widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+    if time_over {
+        if live {
+            widgets::live_badge_at(ui, pos2(line.center().x, edge_y - 3.0), egui::Align2::CENTER_BOTTOM, time_font.clone(), time_c[0]);
+        } else if let Some(g) = time_g.clone() {
+            let at = pos2(line.center().x - g.size().x / 2.0, edge_y - g.size().y - 3.0);
+            // Clear of the progress line's target below, which a press there drags.
+            let hit = Rect::from_x_y_ranges(line.center().x - time_w / 2.0..=line.center().x + time_w / 2.0, at.y..=(at.y + g.size().y).min(bar_hit.top()));
+            widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+        }
     }
 
     // Right: time, volume, lyrics, queue, expand
@@ -3369,17 +3451,21 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if mresp.clicked() {
         super::mini::toggle_mute(app, ui);
     }
-    if let Some(g) = time_g.filter(|_| show_time) {
+    if show_time {
         let gap = if compact_vol { 4.0 } else { 10.0 };
         let right = vi.left() - gap;
-        let at = pos2(right - g.size().x, cy - g.size().y / 2.0);
-        let hit = Rect::from_x_y_ranges(right - time_w..=right, at.y..=at.y + g.size().y);
-        widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+        if live {
+            widgets::live_badge_at(ui, pos2(right, cy), egui::Align2::RIGHT_CENTER, time_font.clone(), time_c[0]);
+        } else if let Some(g) = time_g {
+            let at = pos2(right - g.size().x, cy - g.size().y / 2.0);
+            let hit = Rect::from_x_y_ranges(right - time_w..=right, at.y..=at.y + g.size().y);
+            widgets::time_toggle(ui, hit, at, g, time_c, &mut app.time_left);
+        }
     }
 }
 
 /// The playing song's menu in the player bar, with Now playing's sleep timer row too.
-fn bar_song_menu(app: &mut App, ui: &mut Ui, t: &crate::model::Track, liked: bool, remove: Option<&widgets::PlaylistRemove>) {
+fn bar_song_menu(app: &mut App, ui: &mut Ui, t: &crate::model::Track, liked: bool, remove: Option<&widgets::RemoveFrom>) {
     widgets::song_menu(ui, t, None, liked, remove, None, &mut app.actions);
     // Not in a jam: pausing would pause everyone in it.
     if !app.jam.active() {
@@ -3669,20 +3755,24 @@ fn autoplay_toggle(ui: &mut Ui, on: &mut bool, pad: f32, text: &str) {
     });
 }
 
-/// "Playing from playlist", and its name, which opens it.
+/// "Playing from playlist", and its name, which opens it when clickable.
 fn playing_from(app: &mut App, ui: &mut Ui) {
     let Some((label, name, origin)) = app.playing_from() else { return };
     ui.label(egui::RichText::new(label).font(theme::regular(12.5)).color(theme::text_dim()));
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
     let (r, elided) = widgets::text_at_elided(ui, pos2(rect.left(), rect.top() + 1.0), &name, theme::semibold(15.0), theme::text(), w);
-    let resp = named(ui.interact(r, ui.scope_id().with("playing-from"), Sense::click()), &name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let sense = if origin.is_some() { Sense::click() } else { Sense::hover() };
+    let resp = named(ui.interact(r, ui.scope_id().with("playing-from"), sense), &name);
+    let resp = if origin.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let resp = if elided { resp.on_hover_text(&name) } else { resp };
-    if resp.hovered() {
-        ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, theme::text()));
-    }
-    if resp.clicked() {
-        app.actions.push(Action::OpenPlayingFrom(origin));
+    if let Some(origin) = origin {
+        if resp.hovered() {
+            ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, theme::text()));
+        }
+        if resp.clicked() {
+            app.actions.push(Action::OpenPlayingFrom(origin));
+        }
     }
     ui.add_space(8.0);
 }
@@ -3820,7 +3910,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 None if queue_state.is_mixed(&t.id) => (Some(crate::tr!("settings-smart-shuffle").to_owned()), true),
                 None => (None, false),
             };
-            let remove = own_row(entry).map(widgets::PlaylistRemove::Queued);
+            let remove = own_row(entry).map(widgets::RemoveFrom::Queued);
             let o = widgets::RowOpts { current, added, smart_shuffle, remove, queue_remove, dur_w, selected: picking.then(|| queue_state.sel.rows.contains(&i)), focused: Some(queue_state.sel.is_focused(i)), hidden: queue_state.skips(&app.hiding, t), ..rows.opts(liked, t, None, false) };
             let resp = widgets::track_row(ui, t, &o, acts);
             // Ctrl-click picks one, Shift-click a run of them, a plain one while picking
@@ -4104,6 +4194,18 @@ mod tests {
     use super::{BG_BRIGHTNESS, BG_SPEED, MIN_TITLE_W, QUEUE_W, SignInRoom, Tempo, autoplay_toggle, bar_right_buttons, corner_inset, cover_least_x, cover_play_rect, dislike_fits, floating_rect, floating_rect_beside, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, phone_width, save_anim_speed, search_box_layout, sign_in_room, song_left_fold, tempo_parts, transport_button, transport_dx, transport_half};
 
     /// The bars take a flat page colour, and are unchanged without one.
+    #[test]
+    fn a_long_label_takes_its_room_from_the_other_chips_not_from_beside_them() {
+        use super::share_out;
+        // They fit alike.
+        assert_eq!(share_out(&[60.0, 50.0, 70.0], 216.0), [72.0; 3]);
+        // "Big hall" needs more: the row still ends where the sliders do.
+        assert_eq!(share_out(&[64.0, 50.0, 76.0], 216.0), [70.0, 70.0, 76.0]);
+        // Two long ones, the second only once the first has its room.
+        assert_eq!(share_out(&[100.0, 40.0, 70.0], 216.0), [100.0, 46.0, 70.0]);
+        assert_eq!(share_out(&[80.0], 228.0), [228.0]);
+    }
+
     #[test]
     fn bars_follow_a_flat_background() {
         let look = &crate::preset::all()[0];
