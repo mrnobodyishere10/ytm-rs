@@ -566,6 +566,18 @@ pub fn icon_at(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
         super::vector::lucide(ui, super::vector::BAN, center, size, color);
         return;
     }
+    if glyph == theme::icon::EYE {
+        super::vector::lucide(ui, super::vector::EYE, center, size, color);
+        return;
+    }
+    if glyph == theme::icon::EYE_OFF {
+        super::vector::lucide(ui, super::vector::EYE_OFF, center, size, color);
+        return;
+    }
+    if glyph == theme::icon::MIC_VOCAL_OFF {
+        super::vector::lucide(ui, super::vector::MIC_VOCAL_OFF, center, size, color);
+        return;
+    }
     // The same sharp heart a liked song shows, not the font's: menus show both (#505).
     if glyph == theme::icon::HEART {
         heart(ui, center, size, 0.0, color, color);
@@ -822,6 +834,16 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     chip_at_least(ui, label, selected, 0.0)
 }
 
+/// How wide a chip is with this label, picked or not.
+pub fn chip_width(ui: &Ui, label: &str) -> f32 {
+    let chips = &crate::preset::active().app.chip_look;
+    let wide = |weight| ui.painter().layout_no_wrap(label.to_owned(), theme::weighted(weight, 13.5), Color32::PLACEHOLDER).size().x;
+    wide(chips.weight).max(chips.selected_weight.map_or(0.0, wide)) + CHIP_PAD
+}
+
+/// Beside a chip's label, both sides together.
+const CHIP_PAD: f32 = 28.0;
+
 /// A chip at least `width` wide, its label in the middle: a row of them sharing a width.
 pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Response {
     let chips = &crate::preset::active().app.chip_look;
@@ -830,7 +852,7 @@ pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Re
     // On a phone the chip's target is a finger's 48 pt even when the theme's pill is
     // slimmer: the pill paints centred in the taller target (see below).
     let target_h = if super::shell::phone_nav(ui.ctx()) { chips.height.max(48.0) } else { chips.height };
-    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), target_h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + CHIP_PAD).max(width), target_h), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
@@ -1297,24 +1319,29 @@ pub fn paint_cover_corners(ui: &Ui, rect: Rect, song: &Track, corners: CornerRad
 
 /// Paint the cover cropped to fill `rect` (any aspect), tinted, for full-bleed backdrops.
 pub fn paint_cover_fill(ui: &Ui, rect: Rect, thumbs: &[Thumb], tint: Color32) {
-    cover_fill(ui, rect, thumbs, None, tint);
+    cover_fill(ui, rect, 0.0, thumbs, None, tint);
 }
 
 /// [`paint_cover_fill`] for a song: the cover in its file when its own can't be fetched,
 /// like [`paint_song_cover`].
 pub fn paint_song_cover_fill(ui: &Ui, rect: Rect, t: &Track, tint: Color32) {
-    cover_fill(ui, rect, &t.thumbs, Some(t), tint);
+    cover_fill(ui, rect, 0.0, &t.thumbs, Some(t), tint);
 }
 
-fn cover_fill(ui: &Ui, rect: Rect, thumbs: &[Thumb], song: Option<&Track>, tint: Color32) {
+/// Like [`paint_song_cover_fill`], with rounded corners.
+pub fn paint_song_cover_fill_rounded(ui: &Ui, rect: Rect, radius: f32, t: &Track, tint: Color32) {
+    cover_fill(ui, rect, radius, &t.thumbs, Some(t), tint);
+}
+
+fn cover_fill(ui: &Ui, rect: Rect, radius: f32, thumbs: &[Thumb], song: Option<&Track>, tint: Color32) {
     let ppp = ui.ctx().pixels_per_point();
     let px = fetch_px((rect.width().max(rect.height()) * ppp) as u32).clamp(200, 1200);
     let thumb = pick_thumb(thumbs, px);
     let url = thumb.map(|t| steady_url(ui.ctx(), &t.url, px));
     if let Some((texture, uv)) = song.and_then(|song| file_cover_for(ui, song, url.as_deref(), px)) {
-        egui::Image::from_texture(texture).uv(fill_uv(uv, rect.size())).tint(tint).paint_at(ui, rect);
+        egui::Image::from_texture(texture).uv(fill_uv(uv, rect.size())).corner_radius(radius).tint(tint).paint_at(ui, rect);
     } else if let (Some(t), Some(url)) = (thumb, url) {
-        paint_remote(ui, &url, rect, 0.0, fill_uv(t.square_uv(), rect.size()), tint);
+        paint_remote(ui, &url, rect, radius, fill_uv(t.square_uv(), rect.size()), tint);
     }
 }
 
@@ -1390,6 +1417,19 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, song: &Track, angle: f32, tint:
     true
 }
 
+const CARD_SUBTITLE_OFFSET: f32 = 14.0;
+const CARD_MENU_SIZE: f32 = 30.0;
+const CARD_SUBTITLE_CENTER: f32 = 8.0;
+
+/// Reserve two title lines on every card so the shelf stays level. The menu centered
+/// on the subtitle extends below the text and its entire hit area must fit too.
+pub(super) fn card_caption_height(ui: &Ui) -> f32 {
+    let cl = &crate::preset::active().app.card_look;
+    let font = theme::weighted(cl.title_weight, cl.title_px);
+    let line = ui.fonts_mut(|f| f.row_height(&font)).ceil();
+    CARD_SUBTITLE_OFFSET + 2.0 * line + CARD_SUBTITLE_CENTER + CARD_MENU_SIZE / 2.0
+}
+
 /// Album/playlist/artist/song card with hover zoom, scrim and a play button. `pin`: see
 /// `card_menu_contents`.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, acts: &mut Vec<Action>) {
@@ -1399,7 +1439,7 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
 /// [`card`] with an explicit image size (`size.x × size.y`), using 16:9 framing when `wide`.
 pub fn card_sized(ui: &mut Ui, c: &Card, size: Vec2, wide: bool, liked: bool, pin: Option<Side>, acts: &mut Vec<Action>) {
     let (width, img_h) = (size.x, size.y);
-    let height = img_h + 58.0;
+    let height = img_h + card_caption_height(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if !ui.is_rect_visible(rect) {
         return;
@@ -1490,17 +1530,19 @@ pub fn card_sized(ui: &mut Ui, c: &Card, size: Vec2, wide: bool, liked: bool, pi
     let tcolor = theme::text();
     let title = galley_wrapped(ui, &c.title, theme::weighted(cl.title_weight, cl.title_px), tcolor, width, 2);
     let title_h = title.size().y;
-    let title_pos = pos2(rect.left(), img.bottom() + 10.0);
+    // Don't let a cover that grows on hover push the menu past the bottom.
+    let caption_top = img.bottom().min(rect.top() + img_h);
+    let title_pos = pos2(rect.left(), caption_top + 10.0);
     galley_tipped(ui, title_pos, title, tcolor, &c.title);
-    let sub_y = img.bottom() + 14.0 + title_h;
+    let sub_y = caption_top + CARD_SUBTITLE_OFFSET + title_h;
     // A playlist kept downloaded is marked at the start of its subtitle.
     let mark_w = if kept_downloaded(ui, &c.target) { DOWNLOAD_MARK_W } else { 0.0 };
     if mark_w > 0.0 {
-        download_mark(ui, rect.left(), sub_y + 8.0, 1.0);
+        download_mark(ui, rect.left(), sub_y + CARD_SUBTITLE_CENTER, 1.0);
     }
     linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), width - 36.0 - mark_w, acts);
     // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
-    let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + 8.0), Vec2::splat(30.0));
+    let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + CARD_SUBTITLE_CENTER), Vec2::splat(CARD_MENU_SIZE));
     let more = more_button(ui, more_rect, resp.id.with("more"), crate::tr!("ui-options"));
     let behavior = if matches!(c.target, Target::Song(_)) { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
     menu_popup(&more).close_behavior(behavior).show(|ui| card_menu_contents(ui, c, liked, pin, acts));
@@ -1940,13 +1982,15 @@ fn menu_row_at(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlik
     (response, activate)
 }
 
-/// Where `Remove from playlist` in a song menu takes the song out from.
+/// Where Remove in a song menu takes the song out from.
 #[derive(Clone)]
-pub enum PlaylistRemove {
+pub enum RemoveFrom {
     /// A row on the open playlist's page.
     PageRow(usize),
     /// The row a queued song was played from.
     Queued(std::sync::Arc<super::queue::Row>),
+    /// Library › Recognized.
+    Recognized,
 }
 
 /// Whether the song `id` is hidden from its menu (Hide song): the queue skips it.
@@ -1984,16 +2028,16 @@ fn add_to_playlist(ui: &Ui, resp: Response, picked: bool, t: &Track, acts: &mut 
     }
 }
 
-/// `remove`: the song's row in your own playlist, when the song can come out. `queued`:
+/// `remove`: where the song can come out of, if it can. `queued`:
 /// where it is in the queue, for a row of the queue's own.
-pub fn song_menu(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, remove: Option<&PlaylistRemove>, queued: Option<usize>, acts: &mut Vec<Action>) {
+pub fn song_menu(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, remove: Option<&RemoveFrom>, queued: Option<usize>, acts: &mut Vec<Action>) {
     menu_body(ui, crate::preset::active().app.menu_look.min_px);
     song_actions(ui, t, album, liked, remove, queued, acts);
     not_interested_action(ui, &Target::Song(t.clone()), acts);
 }
 
 /// The song menu's items, for menus that add their own (now playing's options).
-pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, remove: Option<&PlaylistRemove>, queued: Option<usize>, acts: &mut Vec<Action>) {
+pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, remove: Option<&RemoveFrom>, queued: Option<usize>, acts: &mut Vec<Action>) {
     if menu_row(ui, Some(icon::HEART), if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like-song") }, true, liked.then_some(t)) {
         acts.push(Action::Like(t.clone(), !liked));
     }
@@ -2014,13 +2058,15 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     }
     let (resp, picked) = menu_row_at(ui, Some(icon::LIST_PLUS), crate::tr!("ui-add-playlist"), false, None, false);
     add_to_playlist(ui, resp, picked, t, acts);
-    if let Some(remove) = remove
-        && menu_action(ui, Some(icon::LIST_MINUS), crate::tr!("ui-remove-playlist"))
-    {
-        acts.push(match remove {
-            PlaylistRemove::PageRow(i) => Action::RemoveFromPlaylist(vec![*i]),
-            PlaylistRemove::Queued(row) => Action::RemoveQueuedFromPlaylist(row.clone()),
-        });
+    if let Some(remove) = remove {
+        let (label, act) = match remove {
+            RemoveFrom::PageRow(i) => (crate::tr!("ui-remove-playlist"), Action::RemoveFromPlaylist(vec![*i])),
+            RemoveFrom::Queued(row) => (crate::tr!("ui-remove-playlist"), Action::RemoveQueuedFromPlaylist(row.clone())),
+            RemoveFrom::Recognized => (crate::tr!("ui-remove-recognized"), Action::RemoveRecognized(vec![t.id.clone()])),
+        };
+        if menu_action(ui, Some(icon::LIST_MINUS), label) {
+            acts.push(act);
+        }
     }
     // Only a song whose own row, signed in, carried YouTube Music's Save to library toggle:
     // an upload's, an episode's and a signed-out one's don't.
@@ -2337,6 +2383,8 @@ pub fn equalizer_shown(ctx: &egui::Context) -> bool {
 
 pub struct RowOpts {
     pub number: Option<usize>,
+    /// Playlist position shown to the left of the cover (`(1-based index, total tracks)`).
+    pub playlist_number: Option<(usize, usize)>,
     pub show_album: bool,
     /// Leave room for a plays column, whether or not this song has a count: set for a
     /// whole list, so its album and plays columns line up from row to row.
@@ -2363,8 +2411,8 @@ pub struct RowOpts {
     /// Single-click highlight when Double-click to play is on (`Some(b)` when managed by
     /// `Selection`/`Picked`, `None` for non-selectable lists).
     pub focused: Option<bool>,
-    /// The row in your own playlist, so its menu can take it out.
-    pub remove: Option<PlaylistRemove>,
+    /// The list its menu can take it out of.
+    pub remove: Option<RemoveFrom>,
     /// The row's index in the queue: on hover, an × takes the duration's place to take it out.
     pub queue_remove: Option<usize>,
     /// On an album page, the song is by the album's own artists: its artist line would
@@ -2763,6 +2811,22 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
         checkbox(ui, base.id.with("pick"), pos2(x + 10.0, cy), on, resp.hovered(), resp.is_pointer_button_down_on());
         x += 30.0;
     }
+    // The accent is deepened on light pages and lightened on dark ones, as far as it takes to
+    // read on the playing row's fill: a pale one fell to 2:1 there, and a deep blue in the dark.
+    let title_col = if dimmed || o.hidden {
+        theme::with_alpha(theme::text_dim(), opacity)
+    } else if o.current {
+        if theme::light() { theme::deepen(o.accent, row_bg, 4.5) } else { theme::lighten(o.accent, row_bg, 4.5) }
+    } else {
+        theme::text()
+    };
+    if let Some((n, total)) = o.playlist_number {
+        let digits = total.max(1).ilog10() as f32 + 1.0;
+        let num_w = (digits * 8.0 + 4.0).max(20.0);
+        let color = if o.current { title_col } else { theme::with_alpha(theme::text_dim(), opacity) };
+        ui.painter().text(pos2(x + num_w, cy), Align2::RIGHT_CENTER, n.to_string(), theme::regular(13.0), color);
+        x += num_w + 12.0;
+    }
     let play_rect = if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
         if bars {
@@ -2810,15 +2874,6 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     // An album's own artists are left out, so those rows keep the usual columns.
     let RowColumns { title_w, artist_x, album_x, plays_x } = row_columns(x, avail, o.show_album, o.plays_col, o.artist_col && !o.album_artists);
     let plays = o.plays.or(t.plays).map(|n| crate::tr!("status-plays", count = n, shown = crate::i18n::count(n)));
-    // The accent is deepened on light pages and lightened on dark ones, as far as it takes to
-    // read on the playing row's fill: a pale one fell to 2:1 there, and a deep blue in the dark.
-    let title_col = if dimmed || o.hidden {
-        theme::with_alpha(theme::text_dim(), opacity)
-    } else if o.current {
-        if theme::light() { theme::deepen(o.accent, row_bg, 4.5) } else { theme::lighten(o.accent, row_bg, 4.5) }
-    } else {
-        theme::text()
-    };
     let artists = if o.album_artists || artist_x.is_some() { String::new() } else { t.artist_line() };
     let sub = match (&plays, plays_x) {
         (Some(p), None) if artists.is_empty() => Some(p.clone()),
@@ -3054,6 +3109,27 @@ pub fn time_at(ui: &Ui, pos: Pos2, align: Align2, s: &str, font: egui::FontId, c
     let g = time_galley(ui, s, font, color);
     let rect = align.anchor_size(pos, g.size());
     ui.painter().galley(rect.min, g, color);
+    rect
+}
+
+/// Size of the `● LIVE` indicator drawn by [`live_badge_at`].
+pub fn live_badge_size(ui: &Ui, font: egui::FontId) -> Vec2 {
+    let dot_r = (font.size * 0.24).clamp(2.5, 4.0);
+    let gap = (font.size * 0.38).clamp(4.0, 6.0);
+    let g = ui.painter().layout_no_wrap(tr!("player-live").to_owned(), font, Color32::PLACEHOLDER);
+    vec2(dot_r * 2.0 + gap + g.size().x, g.size().y.max(dot_r * 2.0))
+}
+
+/// A compact `● LIVE` indicator anchored at `pos` with `align`.
+pub fn live_badge_at(ui: &Ui, pos: Pos2, align: Align2, font: egui::FontId, color: Color32) -> Rect {
+    let dot_r = (font.size * 0.24).clamp(2.5, 4.0);
+    let gap = (font.size * 0.38).clamp(4.0, 6.0);
+    let g = ui.painter().layout_no_wrap(tr!("player-live").to_owned(), font, color);
+    let size = vec2(dot_r * 2.0 + gap + g.size().x, g.size().y.max(dot_r * 2.0));
+    let rect = align.anchor_size(pos, size);
+    let dot = pos2(rect.left() + dot_r, rect.center().y);
+    ui.painter().circle_filled(dot, dot_r, theme::RED);
+    ui.painter().galley(pos2(rect.left() + dot_r * 2.0 + gap, rect.center().y - g.size().y / 2.0), g, color);
     rect
 }
 
@@ -4434,6 +4510,23 @@ mod time_tests {
     }
 }
 
+#[test]
+fn a_wrapped_card_title_leaves_the_whole_menu_inside_the_card() {
+    let ctx = egui::Context::default();
+    let cl = &crate::preset::active().app.card_look;
+    let font = theme::weighted(cl.title_weight, cl.title_px);
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("title".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"))));
+    fonts.families.insert(font.family.clone(), vec!["title".into()]);
+    ctx.set_fonts(fonts);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let title = galley_wrapped(ui, "A Summer in the Northern Mountains", font.clone(), egui::Color32::WHITE, 180.0, 2);
+        assert_eq!(title.rows.len(), 2);
+        let menu_bottom = CARD_SUBTITLE_OFFSET + title.size().y + CARD_SUBTITLE_CENTER + CARD_MENU_SIZE / 2.0;
+        assert!(menu_bottom <= card_caption_height(ui));
+    }).textures_delta.clear();
+}
+
 #[cfg(test)]
 mod pointer_on_tests {
     use egui::{Area, CentralPanel, Event, Order, Pos2, RawInput, Rect, Sense, pos2, vec2};
@@ -5201,6 +5294,7 @@ mod double_click_tests {
     pub(super) fn opts(selected: Option<bool>) -> RowOpts {
         RowOpts {
             number: None,
+            playlist_number: None,
             show_album: false,
             plays_col: false,
             plays: None,
