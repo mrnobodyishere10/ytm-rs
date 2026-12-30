@@ -1306,7 +1306,13 @@ mod tests {
     /// One an encoder and a packager made: the init segment and the four after it, in a row.
     #[test]
     fn a_packaged_dash_stream_is_read() {
-        let all = include_bytes!("testdata/ramp-24-96-dash.mp4");
+        // The fixture as base64 text: snapshot pushes to this fork carry no binaries, and
+        // the decoded bytes are upstream's file exactly (SHA-256 6d10243e…fd7e3).
+        let all = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(include_str!("testdata/ramp-24-96-dash.mp4.b64").replace('\n', "")).unwrap()
+        };
+        let all = &all[..];
         let mut cuts: Vec<usize> = all.windows(4).enumerate().filter(|(_, w)| w == b"styp").map(|(i, _)| i - 4).collect();
         cuts.push(all.len());
         assert_eq!(cuts.len(), 5);

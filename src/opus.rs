@@ -512,13 +512,18 @@ mod tests {
     /// of it repeats and a seek that lands off by any number of samples shows. Made with
     /// `ffmpeg -f lavfi -i "aevalsrc=0.5*sin(2*PI*(100*t+300*t*t))|0.5*sin(2*PI*(1500*t-250*t*t)):s=48000:d=2.01" -c:a libopus -b:a 48k -f webm opus-chirp.webm`:
     /// 312 samples of pre-skip, as `WEBM`.
-    const CHIRP: &[u8] = include_bytes!("testdata/opus-chirp.webm");
+    // The fixture as base64 text: snapshot pushes to this fork carry no binaries, and
+    // the decoded bytes are upstream's file exactly (SHA-256 64f08c93…835d).
+    static CHIRP: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(include_str!("testdata/opus-chirp.webm.b64").replace('\n', "")).unwrap()
+    });
 
     /// Seeking anywhere gives what plain playback gives from that point, to the sample:
     /// at the start, inside the first 80 ms (pre-skip and preroll), mid-song and near the end.
     #[test]
     fn seek_lands_on_the_sample() {
-        for (name, file) in [("webm", CHIRP.to_vec()), ("ogg", super::webm_to_ogg(CHIRP).unwrap())] {
+        for (name, file) in [("webm", CHIRP.clone()), ("ogg", super::webm_to_ogg(&CHIRP).unwrap())] {
             let full = crate::stream::decoder(crate::stream::Shared::from_bytes(file.clone(), 2_010, None), true).unwrap().collect::<Vec<f32>>();
             let frames = full.len() / 2;
             for ms in [0u64, 3, 50, 81, 500, 1_013, 1_337, 1_850] {

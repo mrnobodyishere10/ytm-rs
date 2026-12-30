@@ -313,7 +313,12 @@ pub(super) mod tests {
     /// sought, to the sample.
     #[test]
     fn opus_is_read_where_it_was_heard() {
-        let webm = include_bytes!("../../testdata/opus-chirp.webm").to_vec();
+        // The fixture as base64 text: snapshot pushes to this fork carry no binaries, and
+        // the decoded bytes are upstream's file exactly (SHA-256 64f08c93…835d).
+        let webm = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(include_str!("../../testdata/opus-chirp.webm.b64").replace('\n', "")).unwrap()
+        };
         let decoder = || stream::decoder(Shared::from_bytes(webm.clone(), 2_010, None), true).unwrap();
         let mono = |d: stream::TrackDecoder| d.collect::<Vec<f32>>().as_chunks::<2>().0.iter().map(|f| (f[0] + f[1]) / 2.0).collect::<Vec<f32>>();
         let at = Duration::from_millis(1_000);
