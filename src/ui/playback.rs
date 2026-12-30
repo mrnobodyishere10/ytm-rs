@@ -200,7 +200,10 @@ impl App {
         let romanize = self.romanize_lyrics(l);
         let translate = self.show_trans && !self.lyric_prefs.skips_translation(l.language.as_deref());
         let lyrics = (id.clone(), l.provider.key().to_owned(), target.clone(), fallback_target.clone());
-        let Some((asked, send)) = plan_extras(self.extras_asked.as_ref(), lyrics, romanize, translate, || needs_extras(l, &target, romanize, translate)) else {
+        let detect = !self.lyric_prefs.skip_translation.is_empty();
+        // Lyrics that ship a translation can still be in a language to leave as it is.
+        let needs = || needs_extras(l, &target, romanize, translate) || (translate && detect && l.language.is_none());
+        let Some((asked, send)) = plan_extras(self.extras_asked.as_ref(), lyrics, romanize, translate, needs) else {
             return;
         };
         let generation = self.lyrics_extras_gen + 1;
@@ -213,6 +216,7 @@ impl App {
             fallback_target,
             roman: romanize,
             translate,
+            detect,
             generation,
         });
         self.extras_asked = Some(asked);
@@ -534,6 +538,12 @@ impl App {
             self.play_for_radio(t.clone());
             t
         };
+        let radio_name = mix
+            .as_ref()
+            .and_then(|_| self.page_source().and_then(|s| self.source_label_and_name(&s)).map(|(_, n)| n))
+            .or_else(|| (!seed.title.trim().is_empty()).then(|| seed.title.clone()))
+            .unwrap_or_else(|| crate::tr!("ui-radio").to_owned());
+        self.played_radio = Some(radio_name);
         // Asked for even with a top-up still on its way, whose answer is then dropped: it
         // was for the queue this one replaces, and may be the song's radio, not the mix.
         self.ask_radio(seed, mix);
@@ -642,12 +652,13 @@ impl App {
         if self.hide_explicit && track.explicit {
             return;
         }
-        self.queue.adopt(s.queue, s.index, s.unshuffled);
+        self.queue.adopt(super::queue::with_radio(s.queue, &s.radio), s.index, s.unshuffled);
         self.queue_list = s.list;
         self.queue_source = self.queue_list.as_ref().and_then(super::queue::QueueList::target);
         self.played_title = self.queue_source.clone().zip(s.source_title);
         self.queue.restore_mixed(s.mixed);
         self.queue.restore_queued(s.queued);
+        self.queue.restore_joined(s.joined);
         self.queue.hidden_asked = s.hidden_asked;
         let shown = s.playing_as.clone().unwrap_or_else(|| track.clone());
         self.playing_as = s.playing_as.map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
@@ -721,6 +732,7 @@ impl App {
         self.queue_source = None;
         self.queue_list = None;
         self.played_search = None;
+        self.played_radio = None;
         self.listened_at = q.watched_at;
         self.audio.send(AudioCmd::Stop);
         self.hold_at_start(&track);
@@ -841,6 +853,7 @@ impl App {
         self.queue_source = None;
         self.queue_list = None;
         self.played_search = None;
+        self.played_radio = None;
         if g.playing {
             return self.play_current_at(g.pos, false);
         }
@@ -884,6 +897,8 @@ impl App {
             unshuffled: self.queue.saved_order(),
             mixed: self.queue.saved_mixed(),
             queued: self.queue.saved_queued(),
+            radio: self.queue.saved_radio(),
+            joined: self.queue.saved_joined(),
             hidden_asked: self.queue.hidden_asked,
             position_ms: self.audio.status.position().as_millis() as u64,
             duration_ms: self.audio.status.duration().map_or(0, |d| d.as_millis() as u64),
@@ -1636,14 +1651,33 @@ impl App {
                 L::History => ("history", None),
                 L::Uploads => ("uploads", None),
                 L::Downloads => ("downloads", None),
+                L::Cached => ("cached", None),
+                L::Recognized => ("recognized", None),
             }
         };
         Some(crate::history::Context { kind, id: id.cloned() })
     }
 
+    /// With played songs kept on disk, the one playing is noted by name for Library › Cached:
+    /// once a play, and again when its name comes in or a music video turns out to play as
+    /// its song version.
+    fn name_kept_song(&mut self) {
+        if !self.audio_cache || self.phone_plays() || !self.audio.status.started(self.generation) {
+            return;
+        }
+        let Some(track) = self.playing_track() else { return };
+        if self.kept_named.as_ref().is_some_and(|(generation, id, title)| *generation == self.generation && *id == track.id && *title == track.title) {
+            return;
+        }
+        let track = track.clone();
+        self.kept_named = Some((self.generation, track.id.clone(), track.title.clone()));
+        self.backend.name_kept_song(track);
+    }
+
     /// Every frame: the listening history notes a stop and the song version a music
     /// video turned out to play as, and what it has to say is shown.
     pub(super) fn sync_history(&mut self) {
+        self.name_kept_song();
         let note = self.listening.frame(self.generation);
         let song = self.playing_as.as_ref().filter(|p| p.generation == self.generation && !p.song.has_video()).map(|p| &p.song);
         if self.listening.wants_song(song)
