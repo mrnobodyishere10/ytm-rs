@@ -226,7 +226,7 @@ fn media_codec<B>(next: Option<(&[u8], f64)>, each: &mut impl FnMut(Planes<'_>, 
 fn hw_frames<B>(records: &[u8], each: &mut impl FnMut(Planes<'_>, f64) -> ControlFlow<B>) -> ControlFlow<B> {
     let be32 = |at: usize| records.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap_or_default()));
     let mut rest = records;
-    while rest.len() >= 20 {
+    if rest.len() >= 20 {
         let len = be32(0).unwrap_or(0) as usize;
         let (w, h) = (be32(4).unwrap_or(0) as usize, be32(8).unwrap_or(0) as usize);
         let pts_us = i64::from_be_bytes(rest[12..20].try_into().unwrap_or_default());
