@@ -230,7 +230,7 @@ fn hw_frames<B>(records: &[u8], each: &mut impl FnMut(Planes<'_>, f64) -> Contro
         let len = be32(0).unwrap_or(0) as usize;
         let (w, h) = (be32(4).unwrap_or(0) as usize, be32(8).unwrap_or(0) as usize);
         let pts_us = i64::from_be_bytes(rest[12..20].try_into().unwrap_or_default());
-        let Some(record) = rest.get(4..4 + len) else { break };
+        let Some(record) = rest.get(4..4 + len) else { return ControlFlow::Continue(()) };
         if let Some(planes) = i420_planes(record.get(16..).unwrap_or_default(), w, h) {
             each(planes, pts_us as f64 / 1_000_000.0)?;
         }
