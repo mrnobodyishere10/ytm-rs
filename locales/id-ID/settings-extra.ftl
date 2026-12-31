@@ -27,7 +27,6 @@ themes-installed = Terpasang
 themes-remove = Hapus
 themes-update-available = Pembaruan tersedia
 themes-import = Impor file tema
-themes-top = Tema teratas dari komunitas
 themes-browse = Jelajahi semua tema
 themes-downloads =
     { $count ->
@@ -83,3 +82,27 @@ extra-android-shortcuts-desc = Di Android tombol headset dan Bluetooth, notifika
 extra-android-renderer = Penggambaran
 extra-android-renderer-desc = Android menggambar dengan OpenGL ES. Tidak ada renderer kedua untuk diganti di sini; video musik didekode dengan decoder perangkat keras MediaCodec perangkat bila ada.
 extra-android-auto-mini-desc = Masuk picture-in-picture saat kamu meninggalkan Aeri selagi lagu diputar.
+themes-community = Tema dari komunitas
+themes-popular = Populer
+themes-new = Baru
+themes-show-more = Tampilkan lebih banyak
+themes-all-installed = Kamu sudah punya semuanya.
+themes-by-and-age = oleh { $name } · { $age }
+themes-age-today = hari ini
+themes-age-yesterday = kemarin
+themes-age-days =
+    { $count ->
+       *[other] { $count } hari lalu
+    }
+themes-age-weeks =
+    { $count ->
+       *[other] { $count } minggu lalu
+    }
+themes-age-months =
+    { $count ->
+       *[other] { $count } bulan lalu
+    }
+themes-age-years =
+    { $count ->
+       *[other] { $count } tahun lalu
+    }

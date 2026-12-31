@@ -921,3 +921,5 @@ settings-mini-scroll-action = Aksi gulir
 settings-mini-scroll-action-desc = Apa yang dilakukan menggulir di atas mini player.
 settings-mini-scroll-volume = Volume
 settings-mini-scroll-seek = Geser lagu
+settings-lyrics-hide-title = Sembunyikan judul dan artis di lirik
+settings-lyrics-hide-title-desc = Di Sedang Diputar, sampul tampil sendiri saat lirik ditampilkan.

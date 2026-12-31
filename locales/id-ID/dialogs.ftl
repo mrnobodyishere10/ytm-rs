@@ -131,3 +131,4 @@ dialog-pair-phone-address =
 dialog-clear-recognized-title = Hapus lagu yang dikenali?
 dialog-clear-recognized-body = Daftar lagu yang kamu kenali dihapus dari perangkat ini. Ini tidak bisa dibatalkan.
 dialog-clear-recognized = Hapus lagu yang dikenali
+dialog-pair-phone-firewall = Jika HP-mu tidak bisa terhubung, firewall komputer ini mungkin memblokirnya. Izinkan port TCP { $port } dari jaringanmu.
