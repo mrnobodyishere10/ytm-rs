@@ -10,6 +10,9 @@ if [ "$code" -ne 0 ]; then
   grep -E "FAILED|panicked at|assertion|left:|right:|error\[|failures:" "$out" | head -20 | while IFS= read -r line; do
     echo "::error::test failure: $line"
   done
+  tail -15 "$out" | while IFS= read -r line; do
+    echo "::error::test tail: $line"
+  done
 fi
 rm -f "$out"
 exit "$code"

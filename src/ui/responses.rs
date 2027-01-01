@@ -203,7 +203,7 @@ impl App {
                     }
                 }
                 AudioEvent::Finished { generation } if generation == self.generation => {
-                    log::info!("playback: song finished, advancing the queue");
+                    log::info!("playback: song finished, advancing the queue (index {:?} of {})", self.queue.index, self.queue.entries.len());
                     self.left_at_end();
                     if self.repeats_one() {
                         self.play_current();
