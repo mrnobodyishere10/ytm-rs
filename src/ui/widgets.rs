@@ -417,6 +417,17 @@ fn explicit_badge_after(ui: &Ui, r: Rect, font_px: f32, color: Color32) -> Rect 
     b
 }
 
+/// An album's E goes on the subtitle, leaving its title's width alone. Returns the
+/// space to leave before the text.
+pub fn album_badge_before(ui: &Ui, pos: Pos2, explicit: bool, font: &egui::FontId, color: Color32) -> f32 {
+    if !explicit { return 0.0; }
+    let (_, gap) = explicit_badge_size(ui, font.size);
+    let line = ui.fonts_mut(|f| f.row_height(font));
+    let before = Rect::from_center_size(pos2(pos.x - gap, pos.y + line / 2.0), Vec2::ZERO);
+    explicit_badge_after(ui, before, font.size, color);
+    explicit_badge_width(ui, font.size)
+}
+
 /// A title too long for one line of `width`, wrapped onto at most `rows` with each line
 /// aligned to `align`. `None` when it fits on one, or there's no room for more:
 /// [`title_at`] has it then.
@@ -544,6 +555,11 @@ fn badge_mask(side: usize) -> egui::ColorImage {
 /// What a screen reader calls a song: its title, and whether it's explicit.
 pub fn song_name(title: &str, explicit: bool) -> std::borrow::Cow<'_, str> {
     if explicit { crate::tr!("player-song-explicit", title = title).into() } else { title.into() }
+}
+
+/// What a screen reader calls a card: its title, and an album's explicit badge.
+pub fn card_name(c: &Card) -> std::borrow::Cow<'_, str> {
+    if c.album_explicit { crate::tr!("ui-album-explicit", title = c.title.as_str()).into() } else { c.title.as_str().into() }
 }
 
 /// Single-line text whose artist names are links: underlined on hover, and a click
@@ -1431,8 +1447,9 @@ pub fn paint_cover_fill(ui: &Ui, rect: Rect, thumbs: &[Thumb], tint: Color32) {
 
 /// [`paint_cover_fill`] for a song: the cover in its file when its own can't be fetched,
 /// like [`paint_song_cover`].
-pub fn paint_song_cover_fill(ui: &Ui, rect: Rect, t: &Track, tint: Color32) {
-    cover_fill(ui, rect, 0.0, &t.thumbs, Some(t), tint);
+/// Whether its picture is there, or it has none to wait for.
+pub fn paint_song_cover_fill(ui: &Ui, rect: Rect, t: &Track, tint: Color32) -> bool {
+    cover_fill(ui, rect, 0.0, &t.thumbs, Some(t), tint)
 }
 
 /// Like [`paint_song_cover_fill`], with rounded corners.
@@ -1440,7 +1457,7 @@ pub fn paint_song_cover_fill_rounded(ui: &Ui, rect: Rect, radius: f32, t: &Track
     cover_fill(ui, rect, radius, &t.thumbs, Some(t), tint);
 }
 
-fn cover_fill(ui: &Ui, rect: Rect, radius: f32, thumbs: &[Thumb], song: Option<&Track>, tint: Color32) {
+fn cover_fill(ui: &Ui, rect: Rect, radius: f32, thumbs: &[Thumb], song: Option<&Track>, tint: Color32) -> bool {
     let ppp = ui.ctx().pixels_per_point();
     let px = fetch_px((rect.width().max(rect.height()) * ppp) as u32).clamp(200, 1200);
     let thumb = pick_thumb(thumbs, px);
@@ -1449,7 +1466,9 @@ fn cover_fill(ui: &Ui, rect: Rect, radius: f32, thumbs: &[Thumb], song: Option<&
         egui::Image::from_texture(texture).uv(fill_uv(uv, rect.size())).corner_radius(radius).tint(tint).paint_at(ui, rect);
     } else if let (Some(t), Some(url)) = (thumb, url) {
         paint_remote(ui, &url, rect, radius, fill_uv(t.square_uv(), rect.size()), tint);
+        return !matches!(egui::Image::new(url).load_for_size(ui.ctx(), rect.size()), Ok(egui::load::TexturePoll::Pending { .. }));
     }
+    true
 }
 
 /// The middle of the cover at `url` filling `rect`, whatever its shape, fetched `px` wide:
@@ -1551,7 +1570,7 @@ pub fn card_sized(ui: &mut Ui, c: &Card, size: Vec2, wide: bool, liked: bool, pi
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = named(resp, &card_name(c)).on_hover_cursor(egui::CursorIcon::PointingHand);
     // `pointer_on`, not hovered: the play button on top takes the hover, and the
     // card must stay "hovered" while the pointer is on it or the button would vanish.
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), pointer_on(&resp), 0.22);
@@ -1647,7 +1666,11 @@ pub fn card_sized(ui: &mut Ui, c: &Card, size: Vec2, wide: bool, liked: bool, pi
     if mark_w > 0.0 {
         download_mark(ui, rect.left(), sub_y + CARD_SUBTITLE_CENTER, 1.0);
     }
-    linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), width - 36.0 - mark_w, acts);
+    let font = theme::regular(13.0);
+    let color = theme::with_alpha(theme::text_dim(), cl.subtitle_alpha);
+    let pos = pos2(rect.left() + mark_w, sub_y);
+    let badge_w = album_badge_before(ui, pos, c.album_explicit, &font, color);
+    linked_text(ui, pos + vec2(badge_w, 0.0), &c.subtitle, &c.links, font, color, width - 36.0 - mark_w - badge_w, acts);
     // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
     let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + CARD_SUBTITLE_CENTER), Vec2::splat(CARD_MENU_SIZE));
     let more = more_button(ui, more_rect, resp.id.with("more"), crate::tr!("ui-options"));
@@ -1989,6 +2012,13 @@ pub fn menu_choice(ui: &mut Ui, label: &str, on: bool) -> bool {
     menu_row(ui, on.then_some(icon::CHECK), label, false, None)
 }
 
+/// [`menu_choice`] with a tooltip under it.
+pub fn menu_choice_hint(ui: &mut Ui, label: &str, on: bool, hint: &str) -> bool {
+    let (resp, picked) = menu_row_at(ui, on.then_some(icon::CHECK), label, false, None, false);
+    resp.on_hover_text(hint);
+    picked
+}
+
 /// A menu row with only its label: no icon, and no arrow in its place.
 pub fn menu_plain(ui: &mut Ui, label: &str) -> bool {
     menu_row(ui, None, label, false, None)
@@ -2175,8 +2205,9 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
             acts.push(act);
         }
     }
-    // Only a song whose own row, signed in, carried YouTube Music's Save to library toggle:
-    // an upload's, an episode's and a signed-out one's don't.
+    // Only a song whose own row, signed in, carried YouTube Music's Save to library toggle
+    // (an upload's and an episode's don't), or that a search sent signed out found while
+    // signed in, whose toggle is looked up once it's saved.
     if let Some(saved) = super::saved::song(&t.id)
         && menu_action(ui, Some(icon::LIBRARY), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
     {
@@ -4874,7 +4905,7 @@ mod not_interested_tests {
     /// `tokens` left by Home (`None`: another page).
     fn sent(target: Target, tokens: Option<&[(&str, &str)]>) -> Vec<(Target, String)> {
         let ctx = egui::Context::default();
-        let card = Card { title: "It".into(), subtitle: String::new(), thumbs: vec![], target, round: false, links: vec![], album: None };
+        let card = Card { title: "It".into(), subtitle: String::new(), thumbs: vec![], target, round: false, links: vec![], album: None, album_explicit: false };
         let tokens: Option<NotInterested> = tokens.map(|t| std::sync::Arc::new(t.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()));
         let mut acts = Vec::new();
         let mut time = 0.0;
