@@ -300,15 +300,23 @@ mod tests {
         record.extend_from_slice(&1_500_000i64.to_be_bytes());
         record.extend_from_slice(&i420);
         let mut seen = Vec::new();
-        let mut each = |picture: Planes<'_>, pts: f64| {
-            seen.push((picture.size, pts, picture.y[0], picture.u[0]));
-            ControlFlow::<()>::Continue(())
-        };
-        assert!(hw_frames(&record, &mut each).is_continue());
+        {
+            let mut each = |picture: Planes<'_>, pts: f64| {
+                seen.push((picture.size, pts, picture.y[0], picture.u[0]));
+                ControlFlow::<()>::Continue(())
+            };
+            assert!(hw_frames(&record, &mut each).is_continue());
+        }
         assert_eq!(seen, [((2, 2), 1.5, 16, 128)]);
         // A cut-short record is dropped, not half-drawn.
         seen.clear();
-        assert!(hw_frames(&record[..10], &mut each).is_continue());
+        {
+            let mut each = |picture: Planes<'_>, pts: f64| {
+                seen.push((picture.size, pts, picture.y[0], picture.u[0]));
+                ControlFlow::<()>::Continue(())
+            };
+            assert!(hw_frames(&record[..10], &mut each).is_continue());
+        }
         assert!(seen.is_empty());
     }
 

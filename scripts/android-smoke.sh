@@ -429,6 +429,10 @@ adb shell mkdir -p /storage/emulated/0/Android/data/rs.ytm.android/files/Music/A
 adb push smoke-shots/smoke-two.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed second song"
 sleep 2
 adb push smoke-shots/smoke-one.wav /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/ >/dev/null || fail "seed first song"
+# Pin the order by mtime, not push timing: Downloads is newest first, and
+# run #186's queue index showed the first song was not first in the queue.
+adb shell touch -t 202601010000 /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/smoke-two.wav || fail "date second song"
+adb shell touch -t 202601020000 /storage/emulated/0/Android/data/rs.ytm.android/files/Music/Aeri/smoke-one.wav || fail "date first song"
 adb shell am force-stop rs.ytm.android || true
 sleep 2
 adb shell run-as rs.ytm.android mkdir -p files/data || fail "run-as data dir (debug build must be debuggable)"
