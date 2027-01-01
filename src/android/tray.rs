@@ -17,6 +17,9 @@ pub enum Cmd {
 
 static INTERACTING: AtomicBool = AtomicBool::new(false);
 
+/// Mirrors tray.rs: written from Settings, never read (no tray icon to scroll over).
+pub static VOLUME_STEP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn double_click_time() -> std::time::Duration {
     std::time::Duration::from_millis(500)
 }

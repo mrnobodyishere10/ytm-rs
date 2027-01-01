@@ -212,8 +212,8 @@ impl Media {
     /// An event from outside souvlaki (the Android MediaSession): play/pause go
     /// straight to the player when they can, as souvlaki's own events do.
     pub fn inject(&self, ev: MediaControlEvent) {
-        if !self.direct.handle(&ev) {
-            let _ = self.tx.send(ev);
+        if let Some(left) = self.direct.handle(ev) {
+            let _ = self.tx.send(left);
         }
         (self.wake)();
     }
