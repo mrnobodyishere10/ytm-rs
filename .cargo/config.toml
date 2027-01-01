@@ -1,0 +1,4 @@
+# Surface test failures as workflow annotations (see scripts/test-runner.sh).
+# Only affects `cargo test`/`cargo run` on the host; builds are untouched.
+[target.'cfg(not(target_os = "android"))']
+runner = ["sh", "scripts/test-runner.sh"]
