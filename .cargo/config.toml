@@ -2,8 +2,3 @@
 # Only affects `cargo test`/`cargo run` on the host; builds are untouched.
 [target.'cfg(not(target_os = "android"))']
 runner = ["sh", "scripts/test-runner.sh"]
-
-# Surface desktop compile/link errors in the CI test job as annotations
-# (see scripts/rustc-wrapper.sh; it execs rustc directly everywhere else).
-[build]
-rustc-wrapper = ["sh", "scripts/rustc-wrapper.sh"]
