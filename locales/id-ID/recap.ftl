@@ -256,3 +256,4 @@ recap-copied = Gambar disalin
 recap-saved = Disimpan { $name }
 recap-save-failed = Gambar tidak dapat disimpan: { $error }
 recap-no-pictures-folder = tidak ada folder Gambar
+recap-history-updating = Riwayat mendengarkan sedang diperbarui. Coba lagi sebentar lagi.
