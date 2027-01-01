@@ -36,6 +36,7 @@ mod mini;
 mod move_downloads;
 mod notes;
 mod presence;
+mod np_controls;
 mod nowplaying;
 mod offline_playlists;
 mod pace;
@@ -79,13 +80,12 @@ use std::time::Duration;
 
 use crossbeam_channel::Receiver;
 use egui::{Color32, Ui};
-use souvlaki::MediaControlEvent;
 
 use crate::audio::{AudioEvent, AudioHandle};
 use crate::backend::{ArtistPage, Backend, Explore, Library, Req, Resp, SearchResults};
 use crate::link::Link;
 use crate::lyrics::LyricsSet;
-use crate::media::Media;
+use crate::media::{ForWindow, Media};
 use crate::model::{Card, Chip, Shelf, Target, Track};
 use crate::shader::Background;
 use crate::theme;
@@ -629,7 +629,7 @@ pub struct ListenAgainState {
 pub struct Channels {
     pub resp_rx: Receiver<Resp>,
     pub audio_rx: Receiver<AudioEvent>,
-    pub media_rx: Receiver<MediaControlEvent>,
+    pub media_rx: Receiver<ForWindow>,
 }
 
 /// Settings › Network's connection test: not run (`None`), running (`Some(None)`), or
@@ -663,6 +663,7 @@ pub struct App {
     remote_enabled: bool,
     /// Separate opt-in allowing remote clients to list and add to editable playlists.
     remote_playlists_enabled: bool,
+    remote_lyrics: integrations::RemoteLyrics,
     /// Aeri Link, the paired phones' connection. Off until Connections enables it.
     phones: aerilink::Phones,
     link_enabled: bool,
@@ -887,6 +888,10 @@ pub struct App {
     rating_settings: ratings::Settings,
     selection: Selection,
     find: find::ListFind,
+    /// The history's change count the Most played sort's plays were last read at.
+    play_counts_at: Option<u64>,
+    /// The plays the Most played sort goes by, read off the UI thread.
+    play_counts: playback::PlayCounts,
     account_name: Option<String>,
     account_avatar: Option<String>,
     /// The signed-in account's channels and which one is used, once Settings asked.
@@ -932,6 +937,8 @@ pub struct App {
     /// Times the current song was reopened after its download failed.
     recoveries: u32,
     autoplay: bool,
+    /// Autoplay goes on with related songs, one at a time, rather than the song's radio.
+    autoplay_related: bool,
     /// Settings › Playback › Double-click to play songs: single click selects a song row, double-click plays it.
     double_click_to_play: bool,
     queue_up_next: bool,
@@ -999,6 +1006,8 @@ pub struct App {
     /// background while it's on screen.
     clip_art: Option<(String, crate::art::Art)>,
     hide_search_videos: bool,
+    /// Search results in the order YouTube Music picks for the account. Off by default.
+    personal_search: bool,
     /// Show music videos and video shelves in the Home feed.
     home_videos: bool,
     /// Render Home music video cards in 16:9 widescreen instead of 1:1 square.
@@ -1119,6 +1128,23 @@ pub struct App {
     lyrics_hide_bar: bool,
     bar_away: f32,
     bar_held: f64,
+    /// How Now playing shows the song, as picked, and as shown: it goes over to a new one
+    /// through a fade (`np_controls::settle_look`), this far through it.
+    np_look: np_controls::Look,
+    np_look_shown: np_controls::Look,
+    np_look_fade: f32,
+    /// Settings › Appearance: Now playing's controls leave once nothing moves.
+    np_rest: bool,
+    /// How much of them shows (`np_controls::rest`).
+    np_controls: f32,
+    /// The same with full screen's own way counted in: what its header, and the buttons over
+    /// its lists, fade by (`nowplaying::body`).
+    np_shown: f32,
+    /// The room they leave above and below the panel, as they go.
+    np_room: [f32; 2],
+    /// Where its tabs are, over the panel. `None`: there's no room for them there, and they're
+    /// among the header's buttons.
+    np_tabs: Option<egui::Rect>,
     /// Now playing's cover goes without the song's title and artist while lyrics show.
     lyrics_hide_title: bool,
     /// Now playing has the room for that, open or not, as of the last frame.
@@ -1455,6 +1481,8 @@ pub struct App {
     good_window: Option<String>,
     /// The sidebar is a narrow icon rail.
     sidebar_collapsed: bool,
+    /// While the window is too narrow for the open sidebar: whether it was opened there by hand.
+    narrow_sidebar: Option<bool>,
     actions: Vec<Action>,
     dialog: Option<Dialog>,
     /// What the Add to playlist dialog's Done sent, until YouTube Music answers.
@@ -1557,6 +1585,8 @@ struct LyricsExtras {
     asked_target: String,
     target: String,
     extras: crate::translate::Extras,
+    /// The request this answers (`App::lyrics_extras_gen`).
+    generation: u64,
 }
 
 impl App {
@@ -1663,7 +1693,10 @@ impl App {
         backend.set_music_premium(music_premium);
         // On unless turned off: it's only shared with a phone that's switched on for it. Test instances keep nothing.
         let listening_on = get("listening_history").is_none_or(|v| v == "1");
-        let listening = crate::history::History::start(backend.data_dir(), audio.status.clone(), listening_on && crate::backend::reports_plays());
+        let listening = crate::history::History::start(backend.data_dir(), audio.status.clone(), listening_on && crate::backend::reports_plays(), {
+            let b = backend.clone();
+            Arc::new(move || b.wake())
+        });
         let audio_cache = get("audio_cache").is_some_and(|v| v == "1");
         let audio_cache_gb = get("audio_cache_gb").and_then(|v| v.parse().ok()).filter(|g| crate::audio_cache::CAPS_GB.contains(g)).unwrap_or(crate::audio_cache::DEFAULT_GB);
         backend.set_audio_cache(if audio_cache { crate::audio_cache::cap_bytes(audio_cache_gb) } else { 0 });
@@ -1716,6 +1749,7 @@ impl App {
             remote: crate::remote::Remote::new(),
             remote_enabled,
             remote_playlists_enabled,
+            remote_lyrics: Default::default(),
             phones: aerilink::Phones::new(link_stamp),
             link_enabled,
             lastfm_user: crate::lastfm::user(),
@@ -1832,6 +1866,8 @@ impl App {
             rating_settings: ratings::Settings::load(get),
             selection: Selection::default(),
             find: Default::default(),
+            play_counts_at: None,
+            play_counts: Default::default(),
             account_name: None,
             account_avatar: None,
             channels: None,
@@ -1859,6 +1895,7 @@ impl App {
             skip_streak: 0,
             recoveries: 0,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
+            autoplay_related: get("autoplay_related").is_some_and(|v| v == "1"),
             double_click_to_play: get("double_click_to_play").is_some_and(|v| v == "1"),
             queue_up_next: get("queue_up_next").is_some_and(|v| v == "1"),
             keep_queued_on_play: get("keep_queued_on_play").is_some_and(|v| v == "1"),
@@ -1898,6 +1935,7 @@ impl App {
             album_asked: None,
             clip_art: None,
             hide_search_videos: get("hide_search_videos").is_some_and(|v| v == "1"),
+            personal_search: get("personal_search").is_some_and(|v| v == "1"),
             home_videos,
             home_video_widescreen: get("home_video_widescreen").is_some_and(|v| v == "1"),
             hide_explicit,
@@ -1964,6 +2002,7 @@ impl App {
             good_window: get("window"),
             // Phones start on the icon rail; the toggle still expands it.
             sidebar_collapsed: cfg!(target_os = "android") || get("sidebar_collapsed").is_some_and(|v| v == "1"),
+            narrow_sidebar: None,
             update_checked: None,
             update_announced: false,
             update_seen: get("update_seen"),
@@ -2038,6 +2077,14 @@ impl App {
             np_queue_beside: get("np_queue_beside").is_some_and(|v| v == "1"),
             np_playlist: get("np_playlist").is_some_and(|v| v == "1"),
             lyrics_hide_bar: get("lyrics_hide_bar").is_some_and(|v| v == "1"),
+            np_look: get("np_look").map(|k| np_controls::Look::from_key(&k)).unwrap_or_default(),
+            np_look_shown: get("np_look").map(|k| np_controls::Look::from_key(&k)).unwrap_or_default(),
+            np_look_fade: 1.0,
+            np_rest: get("np_rest").is_none_or(|v| v == "1"),
+            np_controls: 1.0,
+            np_shown: 1.0,
+            np_room: [0.0; 2],
+            np_tabs: None,
             bar_away: 0.0,
             bar_held: 0.0,
             lyrics_hide_title: get("lyrics_hide_title").is_some_and(|v| v == "1"),
@@ -2653,7 +2700,7 @@ impl App {
 
     /// The request for a search of everything: the Spotify import's own query goes signed out.
     fn search_req(&self, q: &str) -> Req {
-        if self.xfer.signed_out_query.as_deref() == Some(q) { Req::SearchSignedOut(q.to_owned()) } else { Req::Search(q.to_owned()) }
+        if self.xfer.signed_out_query.as_deref() == Some(q) { Req::SearchSignedOut(q.to_owned()) } else { Req::Search(q.to_owned(), self.personal_search) }
     }
 
     /// The search tab shown for the search `q`: the one picked on it, while signed in.
@@ -2724,6 +2771,11 @@ impl App {
         crate::preset::active()
     }
 
+    /// The theme as Now playing draws it: with the look picked there over it.
+    fn np_look(&self) -> &'static crate::preset::Preset {
+        self.np_look_shown.over(self.look())
+    }
+
     fn sync_look(&self) {
         if crate::preset::active().id != self.theme_id {
             crate::preset::set_active(&self.theme_id);
@@ -2790,8 +2842,16 @@ impl App {
         if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
     }
 
+    /// How far the player bar has left the window, 0 to 1: faded out with Now playing's controls,
+    /// or slid away on the lyrics.
+    fn bar_gone(&self) -> f32 {
+        let faded = if self.np_controls <= 0.02 { 1.0 } else { 1.0 - self.np_controls };
+        self.bar_away.max(faded)
+    }
+
     /// What now playing leaves the player bar at its bottom.
     fn np_bar_height(&self) -> f32 {
+        // Fading out with the other controls it leaves its place empty: nothing moves for it.
         if self.fullscreen { 0.0 } else { self.bar_height() * (1.0 - self.bar_away) }
     }
 
@@ -3274,7 +3334,7 @@ impl eframe::App for App {
         self.sync_discord(ctx);
         self.sync_song_notification(ctx);
         self.sync_scrobbles();
-        self.sync_history();
+        self.sync_history(ctx);
         self.sync_server_queue(refocused, now);
         self.tick_updates(ctx, now);
         self.tick_themes(ctx, now);
@@ -3326,6 +3386,8 @@ impl eframe::App for App {
         let playing = self.playing();
         // Not with nothing to show (a jam's empty room): it would be opening forever.
         let np_shown = self.np_open && self.current().is_some();
+        // Here, not where the microphone is drawn: that isn't there in every frame.
+        sing::settle_download(self, ctx, np_shown);
         let np_progress = theme::anim_bool_timed(
             ctx,
             "np-open",
@@ -3526,6 +3588,8 @@ impl eframe::App for App {
             ctx.set_sublayer(nowplaying::layer(), bar);
             bar
         });
+        np_controls::rest(self, &ctx, now);
+        np_controls::settle_look(self, &ctx, now);
         // A phone navigates along the bottom instead of by the sidebar (see
         // `shell::phone_nav`): no sidebar, and the navigation's panel goes down first
         // so the player bar's panel sits above it, never over it. Now Playing slides
@@ -3550,7 +3614,10 @@ impl eframe::App for App {
             theme::set_mode(&ctx, pages);
         }
         nowplaying::tuck_bar(self, &ctx, now);
-        let tucked = egui::vec2(0.0, self.bar_height() * self.bar_away);
+        // Sinking a little as it fades, and out of the window once it's gone: a tap where a
+        // button was only brings it back.
+        let faded = if self.np_controls <= 0.02 { self.bar_height() } else { 12.0 * (1.0 - self.np_controls) };
+        let tucked = egui::vec2(0.0, (self.bar_height() * self.bar_away).max(faded));
         // The sidebar goes down beside a floating bar: the bar's panel comes after it then.
         // A phone has no sidebar for it to go beside; its floating bar is over the page,
         // above the bottom navigation, as a docked one is.
@@ -3593,6 +3660,7 @@ impl eframe::App for App {
                         Some(layer) => {
                             let r = ui.max_rect().translate(tucked);
                             let mut bar = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(r));
+                            bar.multiply_opacity(self.np_controls);
                             bar.painter().add(frame.paint(r));
                             bar_layer_state(&ctx, layer, r);
                             shell::player_bar(self, &mut bar, now)
@@ -3602,6 +3670,8 @@ impl eframe::App for App {
                 });
             theme::set_mode(&ctx, pages);
         }
+        // With the sidebar out of sight too: the window can get wide and narrow again meanwhile.
+        self.narrow_sidebar = shell::narrow_sidebar(self.narrow_sidebar, screen.width());
         self.queue_float = None;
         if self.fullscreen || covered {
             shell::sidebar_resize_settle(self, &ctx);
@@ -3767,6 +3837,7 @@ impl eframe::App for App {
             }
             let mut bar = ui.new_child(builder);
             bar.set_clip_rect(screen);
+            bar.multiply_opacity(self.np_controls);
             let pages = theme::set_mode(&ctx, bar_light);
             if bar_light != light {
                 bar.style_mut().visuals = ctx.global_style().visuals.clone();
@@ -3840,7 +3911,11 @@ impl eframe::App for App {
         // Whether anything took the autoscroll's nudge, and its marker over everything.
         self.autoscroll.after_frame(&ctx);
         // Last, so it wins over whatever pointer a hover asked for.
-        pointer_hide::after_frame(&ctx, self.fullscreen, self.autoscroll.active(), now);
+        pointer_hide::after_frame(&ctx, self.fullscreen, self.dialog.is_some(), self.autoscroll.active(), now);
+        // The pointer goes with Now playing's controls.
+        if self.np_controls <= 0.02 && ctx.input(|i| i.pointer.hover_pos().is_some()) {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
         // Next frame's root starts from the pages' mode.
         theme::set_mode(&ctx, light);
     }
@@ -3854,7 +3929,18 @@ impl eframe::App for App {
                 log::info!("a11y action requested: {request:?}");
             }
         }
-        self.zoom = ctx.zoom_factor() / self.a11y_zoom;
+        if self.mini.showing() {
+            let z = ctx.zoom_factor();
+            if (z - self.mini.scale).abs() > 0.001 {
+                self.mini.set_scale(z);
+                ctx.set_zoom_factor(self.mini.scale);
+            }
+        } else if !self.mini.switching() {
+            // The system font scale is already in the zoom factor on Android
+            // (`a11y_zoom`); the stored zoom is the listener's own on top of it.
+            self.zoom = ctx.zoom_factor() / self.a11y_zoom;
+            self.mini.seed_scale_from_main(self.zoom);
+        }
         dev::dev_script(ctx, raw);
         if self.focus_mini_active
             && self.mini.clicks_activate()
@@ -3921,6 +4007,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.settle_now();
+        crate::destination::quit();
         self.listening.quit();
         self.phones.quit(self.backend.data_dir());
         if let (Some(bg), Some(gl)) = (&self.bg, gl) {
@@ -3985,6 +4072,7 @@ impl App {
         storage.set_string("repeat", repeat.into());
         let b = |v: bool| if v { "1" } else { "0" }.to_owned();
         storage.set_string("autoplay", b(self.autoplay));
+        storage.set_string("autoplay_related", b(self.autoplay_related));
         storage.set_string("double_click_to_play", b(self.double_click_to_play));
         storage.set_string("queue_up_next", b(self.queue_up_next));
         storage.set_string("keep_queued_on_play", b(self.keep_queued_on_play));
@@ -4028,6 +4116,7 @@ impl App {
         storage.set_string("ambient_light", b(self.ambient_light));
         storage.set_string("animated_covers", b(self.animated_covers));
         storage.set_string("hide_search_videos", b(self.hide_search_videos));
+        storage.set_string("personal_search", b(self.personal_search));
         storage.set_string("home_videos", b(self.home_videos));
         storage.set_string("home_video_widescreen", b(self.home_video_widescreen));
         storage.set_string("hide_explicit", b(self.hide_explicit));
@@ -4144,6 +4233,8 @@ impl App {
         storage.set_string("np_queue_beside", b(self.np_queue_beside));
         storage.set_string("np_playlist", b(self.np_playlist));
         storage.set_string("lyrics_hide_bar", b(self.lyrics_hide_bar));
+        storage.set_string("np_look", self.np_look.key().to_owned());
+        storage.set_string("np_rest", b(self.np_rest));
         storage.set_string("lyrics_hide_title", b(self.lyrics_hide_title));
         storage.set_string("reactive_bg", b(self.reactive_bg));
         storage.set_string("visualizer", b(self.visualizer));
@@ -4347,7 +4438,7 @@ mod home_cache_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let playlist = |id: &str| Target::Playlist(id.into());
         let shelf = |title: &str, ids: &[&str]| {
-            let cards = ids.iter().map(|id| Card { title: (*id).into(), subtitle: String::new(), thumbs: vec![], target: playlist(id), round: false, links: vec![], album: None }).collect();
+            let cards = ids.iter().map(|id| Card { title: (*id).into(), subtitle: String::new(), thumbs: vec![], target: playlist(id), round: false, links: vec![], album: None, album_explicit: false }).collect();
             Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, more: None, not_interested: Default::default(), kind: ShelfKind::Cards(cards) }
         };
         let chips = vec![Chip { title: "Relax".into(), params: Some("p".into()), selected: false }];
