@@ -60,3 +60,5 @@ recognize-dismiss = Tutup
 toast-lyrics-saved = Lirik disimpan
 toast-lyrics-reset-failed = Tidak dapat mengatur ulang lirik
 recognize-microphone = Mikrofon tidak bisa dibuka. Izinkan akses mikrofon lalu coba lagi.
+dlna-refused = perangkat itu tidak mau memutar dari perangkat ini (jika ia bertanya di layarnya, izinkan di sana)
+dlna-lost = Speaker DLNA berhenti memutar
