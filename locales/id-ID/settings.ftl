@@ -87,12 +87,6 @@ settings-shuffle-tip-off-menu = Klik untuk mengacak · Klik kanan untuk opsi
 settings-shuffle-tip-on = Acak aktif (klik untuk mematikan)
 settings-shuffle-tip-on-smart = Acak aktif (klik untuk Acak pintar)
 settings-shuffle-tip-smart = Acak pintar aktif (klik untuk mematikan)
-settings-smart-shuffle-interval = Interval acak cerdas
-settings-smart-shuffle-interval-desc = Jumlah lagu antrean yang diputar sebelum menyelipkan trek rekomendasi (bawaan: 3).
-settings-smart-shuffle-interval-songs =
-    { $count ->
-       *[other] { $count } lagu
-    }
 settings-gapless-playback = Putar tanpa jeda
 settings-gapless-playback-desc = Putar lagu berurutan tanpa jeda, untuk album dan rekaman live yang nyambung.
 settings-crossfade-songs = Crossfade lagu
@@ -113,8 +107,6 @@ settings-double-click-play = Klik dua kali untuk memutar lagu
 settings-double-click-play-desc = Klik sekali menyorot baris lagu tanpa masuk ke mode pilih; klik dua kali (atau klik ikon putar di sampul) untuk memutar. Ctrl-klik, Shift-klik, atau Pilih tetap memilih baris.
 settings-queue-up-next = Tambahkan ke antrean diputar berikutnya
 settings-queue-up-next-desc = Lagu yang ditambahkan ke antrean ditempatkan di depan lagu playlist dan putar otomatis yang tersisa, sesuai urutan Anda menambahkannya.
-settings-keep-queued-on-play = Pertahankan lagu antrean saat memutar yang lain
-settings-keep-queued-on-play-desc = Pertahankan trek yang ditambahkan dengan Putar berikutnya atau Tambahkan ke antrean di depan playlist, album, atau lagu baru alih-alih menghapusnya.
 settings-hide-disconnected-outputs = Sembunyikan output audio yang tidak tersedia
 settings-hide-disconnected-outputs-desc = Sembunyikan output audio HDMI dan DisplayPort yang terputus tanpa monitor terpasang.
 settings-hide-explicit-songs = Sembunyikan lagu eksplisit
@@ -361,7 +353,6 @@ settings-earlier = Lebih cepat
 settings-netease-source-desc = Mencari lagu di NetEase Cloud Music berdasarkan judul, artis, dan durasi. Unggul untuk lagu berbahasa Mandarin, dan sering menyertakan terjemahan bahasa Mandarin serta romanisasi.
 settings-lyrics-sources = Sumber lirik
 settings-lyrics-sources-note = Dicoba sesuai urutan ini. Nonaktifkan salah satu untuk melewatinya; menu ⋯ di Sedang diputar dapat digunakan untuk memilih sumber lain untuk satu lagu.
-settings-lyrics-sources-no-key = Better Lyrics, BiniLyrics, QQ Music (Portato), dan KuGou (Legato) hanya berfungsi di rilis resmi Aeri. Sumber lainnya tetap berfungsi di sini.
 settings-lower = Turun
 settings-higher = Naik
 
@@ -388,8 +379,6 @@ settings-centered-search-bar = Bilah pencarian di tengah
 settings-centered-search-bar-desc = Letakkan kotak pencarian di tengah bilah atas, bukan di samping tombol navigasi.
 settings-artist-column = Kolom artis di daftar lagu
 settings-artist-column-desc = Tampilkan artis di kolomnya sendiri pada daftar lagu yang lebar, bukan di bawah judul.
-settings-playlist-track-numbers = Nomor trek di playlist
-settings-playlist-track-numbers-desc = Tampilkan nomor posisi setiap lagu di sebelah kiri sampulnya pada playlist.
 settings-hide-covers = Sembunyikan sampul album
 settings-hide-covers-desc = Biarkan setiap sampul sebagai ubin netral tanpa memuatnya, sehingga latar belakang dan warna aksen berasal dari tema, bukan dari lagu.
 settings-animated-background = Latar belakang bergerak
@@ -419,14 +408,8 @@ settings-flat-background-desc = Satu warna di belakang halaman dan Sedang diputa
 settings-flat-background-colour = Warna latar
 settings-frosted-glass = Kaca buram
 settings-frosted-glass-desc = Menu dan bilah melayang mengaburkan apa yang ada di belakangnya, di tema yang memakainya. Jika mati, tampilannya sedikit lebih solid.
-settings-np-playlist = Tautan playlist di Sedang diputar
-settings-np-playlist-desc = Saat Selanjutnya disembunyikan, tampilkan playlist di header. Klik namanya untuk menemukan lagu yang sedang diputar.
 settings-up-next-beside-lyrics = Berikutnya di samping lirik
 settings-up-next-beside-lyrics-desc = Di Sedang diputar, tombol Lirik dan Antrean (dan L dan Q) dapat menyala bersama, dengan antrean dalam kolom di samping lirik. Butuh jendela lebar, dan tema yang menampilkan sampul di samping lirik.
-settings-lyrics-hide-bar = Sembunyikan bilah pemutar saat lirik tampil
-settings-lyrics-hide-bar-desc = Di Sedang diputar, bilah akan bergeser menghilang saat lirik ditampilkan. Arahkan kursor ke bagian bawah jendela untuk menampilkannya lagi.
-settings-lyrics-hide-title = Sembunyikan judul dan artis saat lirik tampil
-settings-lyrics-hide-title-desc = Di Sedang diputar, hanya sampul yang tampil saat lirik ditampilkan.
 settings-classic-title-bar = Bilah judul klasik
 settings-classic-title-bar-desc = Tombol jendela kotak di kanan atas, bukan di lekukan. Tombol Sedang diputar dan tombol akun ada di sampingnya.
 settings-pulse-with-the-music = Berdenyut ikut musik
@@ -458,10 +441,6 @@ settings-auto-mini-player = Beralih ke mini player saat tidak fokus
 settings-auto-mini-player-desc = Saat Anda beralih ke aplikasi lain, jendela menjadi mini player. Kembali ke Aeri mengembalikan jendela penuh; mengklik mini player mempertahankannya.
 settings-pill-mini-player = Mini player model pil
 settings-mini-autohide = Sembunyikan kontrol otomatis
-settings-mini-scroll-action = Aksi gulir
-settings-mini-scroll-action-desc = Apa yang terjadi saat menggulir di atas mini player.
-settings-mini-scroll-volume = Volume
-settings-mini-scroll-seek = Geser posisi lagu
 settings-mini-swipe = Geser ke sudut
 settings-mini-autohide-desc = Di mode lirik, bilah atas dan kontrol pemutar masuk, tinggal liriknya. Mereka kembali saat Anda menunjuk mini player.
 settings-mini-next-line = Tampilkan baris lirik berikutnya
@@ -510,8 +489,6 @@ settings-app-icon-warp = Warp
 
 settings-stream-deck = Stream Deck
 settings-stream-deck-desc = Izinkan plugin Stream Deck di komputer ini untuk mengontrol pemutaran.
-settings-stream-deck-playlists = Kelola playlist
-settings-stream-deck-playlists-desc = Izinkan plugin Stream Deck atau pengontrol lain melihat daftar playlist Anda dan menambahkan lagu ke dalamnya.
 # The heading above Aeri Link, the direct connection with Aeri on a phone. The phone's own help calls it by this name.
 settings-link-phone = Aeri di ponsel Anda
 # A name, like the app's own.
@@ -570,11 +547,6 @@ settings-link-sources-added =
     { $count ->
        *[other] { $count } sumber ditambahkan dari { $name }. Sudah aktif, tetapi tidak dipakai untuk unduhan.
     }
-settings-link-share-plays = Bagikan riwayat pemutaran saya dengan { $name }
-settings-link-share-plays-desc = Mengirim pemutaran dari riwayat Anda ke { $name } dan menerima miliknya melalui koneksi terenkripsi. Nonaktif hingga Anda mengaktifkannya di sini dan di { $name }, karena riwayat yang sudah digabung sulit dipisahkan lagi.
-settings-link-sync = Sinkronkan sekarang
-settings-link-sync-desc = Kirim perubahan di sini ke ponsel dan minta perubahan di sana sekarang juga, tanpa menunggu otomatis.
-settings-link-sync-done = Semua yang disinkronkan sudah diperiksa dan diberitahukan ke ponsel.
 settings-lastfm-connected = Lagu yang Anda putar di-scrobble ke profil { $name }.
 settings-lastfm-allow = Izinkan Aeri di halaman Last.fm yang terbuka di browser Anda.
 # After "Last.fm: ", when signing in wasn't allowed on that page in time.
@@ -791,7 +763,6 @@ settings-audio-cache-limit = Ruang untuk lagu yang diputar
 # How much the songs kept on disk take up, of the most they may. { $used } and { $limit } are sizes, such as 312 MB and 2 GB.
 settings-audio-cache-used = { $used } dari { $limit } terpakai
 settings-history = Simpan riwayat dengar
-settings-history-desc = Mencatat apa yang Anda putar dan seberapa lama Anda mendengarkannya untuk statistik Anda. Tetap di komputer ini kecuali Anda membagikannya ke ponsel lewat Aeri Link. Jika dimatikan, tidak ada yang baru dicatat.
 settings-history-data = Riwayat dengar
 settings-clear-history = Hapus riwayat
 settings-export-history = Ekspor riwayat
