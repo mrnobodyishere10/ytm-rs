@@ -812,6 +812,12 @@ fn joining_script(s: &str) -> bool {
     s.chars().any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0700..=0x074F | 0x0750..=0x077F | 0x0780..=0x07BF | 0x0840..=0x085F | 0x08A0..=0x08FF | 0x1800..=0x18AF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// Telugu writes a consonant's vowel sign and the consonants joined to it over and under it.
+/// Lifted and lit glyph by glyph they'd come apart, so its words sweep whole too.
+fn stacking_script(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, '\u{0C00}'..='\u{0C7F}'))
+}
+
 struct Flow {
     words: Vec<Word>,
     groups: Vec<Group>,
@@ -828,6 +834,7 @@ fn text_size(fonts: &mut FontsView<'_>, s: &str, font: &FontId) -> Vec2 {
 /// `rtl`: the line reads right to left, so each row is laid out from the right.
 #[allow(clippy::too_many_arguments)]
 fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, line_h: f32, align: Align, rtl: bool, spacing: f32, gap: f32) -> Flow {
+    use unicode_segmentation::UnicodeSegmentation;
     // `groupTokensByWord`
     enum Item {
         Space,
@@ -835,17 +842,18 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
     }
     let mut items: Vec<Item> = Vec::new();
     // A single piece wider than the line (a line-synced CJK phrase arrives as one, with no
-    // spaces to break at) is split into its characters, sharing its time, so it can wrap.
+    // spaces to break at) is split into its letters, sharing its time, so it can wrap. Whole
+    // letters: a vowel sign laid out without its consonant is drawn on a dotted circle.
     let toks = toks.into_iter().flat_map(|t| {
         // Not right-to-left words either: their letters, laid out one by one, would read backwards.
         if t.space || joining_script(&t.text) || crate::bidi::has_rtl(&t.text) || t.text.chars().count() < 2 || text_size(fonts, &t.text, font).x <= max_w {
             return vec![t];
         }
-        let n = t.text.chars().count();
+        let n = t.text.graphemes(true).count();
         t.text
-            .chars()
+            .graphemes(true)
             .enumerate()
-            .map(|(i, c)| Tok { text: c.to_string(), start: t.start + t.dur * i as f64 / n as f64, dur: t.dur / n as f64, bg: t.bg, space: false })
+            .map(|(i, g)| Tok { text: g.to_owned(), start: t.start + t.dur * i as f64 / n as f64, dur: t.dur / n as f64, bg: t.bg, space: false })
             .collect()
     });
     for t in toks {
@@ -871,7 +879,7 @@ fn flow(fonts: &mut FontsView<'_>, toks: Vec<Tok>, font: &FontId, max_w: f32, li
                 let text: String = toks.iter().map(|t| t.text.as_str()).collect();
                 let long = text.chars().count() > LONG_GROUP_CHARS;
                 let rtl_group = crate::bidi::has_rtl(&text);
-                let letters = !joining_script(&text) && !rtl_group;
+                let letters = !joining_script(&text) && !stacking_script(&text) && !rtl_group;
                 let sizes: Vec<Vec2> = toks.iter().map(|t| text_size(fonts, &t.text, font) + vec2(spacing * t.text.chars().count() as f32, 0.0)).collect();
                 let w: f32 = sizes.iter().map(|s| s.x).sum();
                 let sp = if pending_space { space_w } else { 0.0 };
@@ -976,7 +984,7 @@ impl<'a> Roman<'a> {
 }
 
 /// A replacement for layout only. Seeking, copying and saved lyrics keep the source.
-fn main_line(line: &Line, roman: Option<Roman<'_>>, only: bool) -> Option<Line> {
+pub(super) fn main_line(line: &Line, roman: Option<Roman<'_>>, only: bool) -> Option<Line> {
     if !only || line.instrumental {
         return None;
     }
@@ -1484,11 +1492,13 @@ pub struct Own {
     /// Light only the row being sung, with its words filling as they are sung (the pill).
     pub active_row: bool,
     pub next_line: bool,
+    /// Lines are seen this far above and below the view too, which stays laid out as it is.
+    pub room: [f32; 2],
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, next_line: false }
+        Self { scale: 1.0, weight: None, deco_scale: 1.0, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, next_line: false, room: [0.0; 2] }
     }
 }
 
@@ -1912,7 +1922,11 @@ impl View {
         }
 
         // Reader scrolling.
-        let hovered = ui.rect_contains_pointer(rect);
+        // Where lines are seen, and scrolled and clicked: past the view's own ends where there's
+        // room to spare.
+        let [above, below] = f.own.room;
+        let seen = Rect::from_min_max(rect.min - vec2(0.0, above), rect.max + vec2(0.0, below));
+        let hovered = ui.rect_contains_pointer(seen);
         let mut wheel = if hovered && !single { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         // Taken here, as a scroll area takes it, so nothing under it scrolls too and a
         // middle-click autoscroll sees it scrolls.
@@ -1922,7 +1936,7 @@ impl View {
         // A finger drags them too, as egui's scroll areas let it, and a flick coasts on.
         // Under the lines, which take only taps: a tap still jumps to its line.
         if !single && ui.input(|i| i.has_touch_screen()) {
-            let drag = ui.interact(rect, ui.scope_id().with("lyr-drag"), egui::Sense::DRAG);
+            let drag = ui.interact(seen, ui.scope_id().with("lyr-drag"), egui::Sense::DRAG);
             if drag.dragged() {
                 wheel += ui.input(|i| i.pointer.delta().y);
                 self.coast = 0.0;
@@ -1959,7 +1973,7 @@ impl View {
         }
 
         // ---- paint
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter_at(seen);
         let origin_y = rect.top() - self.scroll_top + layout.pad_top;
         let x0 = rect.left() + cfg.pad.0;
         let line_w = rect.width() - cfg.pad.0 - cfg.pad.1;
@@ -1973,7 +1987,7 @@ impl View {
         let last_sung_now = (0..lines_n).rev().find(|&k| self.states[k].selected && t >= layout.blocks[k].start);
         let mut glow_work: Vec<GlowJob> = Vec::new();
         let mut word_scratch = std::mem::take(&mut self.word_scratch);
-        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| seen.contains(*p));
 
         for o in &f.style.column_overlays {
             super::shell::overlay_light(&painter, rect, o, [0.0, 0.0], f.accent);
@@ -2000,7 +2014,7 @@ impl View {
                 }
             }
             let top = origin_y + b.top + dy;
-            if top > rect.bottom() + 40.0 || top + b.height < rect.top() - 40.0 {
+            if top > seen.bottom() + 40.0 || top + b.height < seen.top() - 40.0 {
                 continue;
             }
             let block_rect = Rect::from_min_size(pos2(x0, top), vec2(line_w, b.height));
@@ -2034,7 +2048,7 @@ impl View {
                     for (n, (g, at, url)) in parts.iter().enumerate() {
                         let at = pos2(at.x, y + at.y);
                         let dim = theme::with_alpha(ink, a * UNISON_DIM);
-                        let r = xf.rect(Rect::from_min_size(at, g.size())).intersect(rect);
+                        let r = xf.rect(Rect::from_min_size(at, g.size())).intersect(seen);
                         let Some(url) = url.as_ref().filter(|_| r.is_positive()) else {
                             paint_galley(&painter, g, at, &xf, dim, atlas);
                             continue;
@@ -2134,8 +2148,8 @@ impl View {
             // Fading out toward the view's edges.
             let edge_y = top + b.height * 0.5;
             let opacity = opacity
-                * if cfg.edge_fade[0] > 0.0 { ((edge_y - rect.top()) / (rect.height() * cfg.edge_fade[0])).clamp(0.0, 1.0) } else { 1.0 }
-                * if cfg.edge_fade[1] > 0.0 { ((rect.bottom() - edge_y) / (rect.height() * cfg.edge_fade[1])).clamp(0.0, 1.0) } else { 1.0 };
+                * if cfg.edge_fade[0] > 0.0 { ((edge_y - seen.top()) / (rect.height() * cfg.edge_fade[0])).clamp(0.0, 1.0) } else { 1.0 }
+                * if cfg.edge_fade[1] > 0.0 { ((seen.bottom() - edge_y) / (rect.height() * cfg.edge_fade[1])).clamp(0.0, 1.0) } else { 1.0 };
             let dim = match (cfg.reveal_dim, cfg.past_dim) {
                 // The preview already has reduced opacity. Dimming unsung words again
                 // would make the line nearly invisible on some themes.
@@ -2419,7 +2433,7 @@ impl View {
             }
 
             // Click a line to seek to it (the extension seeks to the line's time).
-            let hit = block_rect.intersect(rect);
+            let hit = block_rect.intersect(seen);
             if hit.is_positive() {
                 let resp = ui.interact(hit, ui.scope_id().with(("lyr-line", f.key, i)), egui::Sense::click());
                 if resp.clicked() && f.lyrics.sync != Sync::None {
@@ -2442,7 +2456,7 @@ impl View {
         // Glows (drop-shadows of the lit text) were queued while painting; draw them under
         // the lit text they belong to by inserting at the recorded positions.
         self.glow.finish(&ctx, &painter, glow_work, atlas, ppp);
-        fade_edges(&ctx, painter.layer_id(), first_shape, rect, cfg.size);
+        fade_edges(&ctx, painter.layer_id(), first_shape, seen, cfg.size);
         self.word_scratch = word_scratch;
         self.active_scratch = active;
         self.menu_open = menu_open;
@@ -4259,6 +4273,7 @@ mod tests {
             asked_target: "en".to_owned(),
             target: "en".to_owned(),
             extras,
+            generation: 1,
         };
         let (roman, _) = super::super::nowplaying::decorations(true, false, "en", Some(&extras), "v", &lyrics);
         let displayed = |i: usize, only| main_line(&lyrics.lines[i], roman[i], only);
@@ -4300,6 +4315,22 @@ mod tests {
         lyrics.lines[0].romanization = None;
         let (roman, _) = super::super::nowplaying::decorations(true, false, "en", None, "v", &lyrics);
         assert!(main_line(&lyrics.lines[0], roman[0], true).is_none());
+    }
+
+    #[test]
+    fn romanized_lyrics_have_one_text_per_line() {
+        let part = |start, text: &str| crate::lyrics::Part { start, dur: 400, text: text.to_owned(), bg: false };
+        let shipped = Line { start: 1000, dur: 800, text: "君に".into(), parts: vec![part(1000, "君"), part(1400, "に")], romanization: Some("kimi ni".into()), timed_roman: vec![part(1000, "kimi "), part(1400, "ni")], ..Default::default() };
+        let line = |start, text: &str| Line { start, dur: 500, text: text.into(), ..Default::default() };
+        let lines = vec![shipped, line(2000, "会いたい"), line(2500, "夜"), line(3000, "hello")];
+        let lyrics = Lyrics { lines, sync: Sync::Word, provider: crate::lyrics::Provider::BLyricsRich, language: None, songwriters: vec![], unison: None };
+        let extras = crate::translate::Extras { roman: vec![None, Some("ai tai".into()), None, Some("hello".into())], trans: vec![], detected_lang: None, lines_hash: 0 };
+        let romanized = super::super::nowplaying::romanized(&lyrics, Some(&extras));
+        // The words the lyrics came with keep their times, and a line without a
+        // romanization its own text.
+        let sent = "[00:01.00]<00:01.00>kimi <00:01.40>ni<00:01.80>\n[00:02.00]ai tai\n[00:02.50]夜\n[00:03.00]hello\n[00:03.50]";
+        assert_eq!(crate::lyrics::to_word_lrc(&romanized, 0), sent);
+        assert_eq!(lyrics.lines[0].text, "君に");
     }
 
     /// When a romanization replaces a line it keeps the app font, as
@@ -4426,6 +4457,34 @@ mod tests {
         // A long line wraps instead of running past the edge.
         let f = flow(&mut fv, line(&"word ".repeat(40)), &font, 300.0, 27.0, Align::Left, false, 0.0, 0.0);
         assert!(f.height > 27.0 && f.words.iter().all(|w| w.pos.x + w.w <= 300.0 + 0.5));
+    }
+
+    /// A vowel sign or a joined consonant laid out by itself is drawn on a dotted circle.
+    #[test]
+    fn a_word_too_wide_breaks_between_whole_letters() {
+        let mut fonts = egui::epaint::text::Fonts::new(Default::default(), egui::FontDefinitions::default());
+        let mut fv = fonts.with_pixels_per_point(1.0);
+        let mut words = |text: &str| -> Vec<String> {
+            let toks = split_part(&Part { start: 0, dur: 1000, text: text.into(), bg: false });
+            let f = flow(&mut fv, toks, &FontId::proportional(20.0), 1.0, 27.0, Align::Left, false, 0.0, 0.0);
+            assert!((f.words.iter().map(|w| w.dur).sum::<f64>() - 1.0).abs() < 1e-9, "{text}: its letters share its time");
+            f.words.into_iter().map(|w| w.text).collect()
+        };
+        assert_eq!(words("ప్రేమించు"), ["ప్రే", "మిం", "చు"]);
+        assert_eq!(words("లక్ష్మి"), ["ల", "క్ష్మి"]);
+        assert_eq!(words("世界"), ["世", "界"]);
+    }
+
+    #[test]
+    fn telugu_words_light_up_whole() {
+        let mut fonts = egui::epaint::text::Fonts::new(Default::default(), egui::FontDefinitions::default());
+        let mut fv = fonts.with_pixels_per_point(1.0);
+        let mut by_letter = |text: &str| {
+            let toks = split_part(&Part { start: 0, dur: 1000, text: text.into(), bg: false });
+            flow(&mut fv, toks, &FontId::proportional(20.0), 1000.0, 27.0, Align::Left, false, 0.0, 0.0).words[0].letters
+        };
+        assert!(!by_letter("లక్ష్మి"));
+        assert!(by_letter("love") && by_letter("世界"));
     }
 
     /// Where each word of a two-word RTL phrase lands, laid out as before and as now, with
