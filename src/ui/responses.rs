@@ -188,6 +188,12 @@ impl App {
                         log::info!("playback: started {}", t.id);
                     }
                     self.queue.confirm_playback(generation);
+                    if generation == self.generation
+                        && !self.audio.status.is_live(generation)
+                        && let Some(id) = self.playing_id().map(str::to_owned)
+                    {
+                        self.queue.clear_live(&id);
+                    }
                 }
                 AudioEvent::Finished { generation } if generation == self.generation && self.jam.guest() => self.listening.end(crate::history::End::Done),
                 AudioEvent::Finished { generation } if generation == self.generation && self.sleep == Some(Sleep::SongEnd) => {
@@ -550,6 +556,8 @@ impl App {
                         // Not the picture from before a change of quality, frozen.
                         self.video_frame = None;
                         self.toast(crate::tr!("status-video-unavailable"));
+                        // Found out only now for an episode that plays from its RSS feed.
+                        self.drop_own_video();
                     }
                 }
             }
