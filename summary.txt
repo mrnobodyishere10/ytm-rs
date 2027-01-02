@@ -1,0 +1,14 @@
+run:     53352412357
+commit:  31c1316aec557e98bd76178917d8f26c9d7e4829
+native:  success
+gradle:  success
+lines:   123
+errors:  0
+needed:
+  0x0000000000000001 (NEEDED)       Shared library: [liblog.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libandroid.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libaaudio.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libm.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+-rw-r--r-- 1 runner runner 61629761 Jan  2 20:22 /home/runner/work/ytm-rs/ytm-rs/ytm-rs-android.apk
