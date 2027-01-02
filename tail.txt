@@ -1,0 +1,25 @@
+warning: Cargo.toml: file `/home/runner/work/ytm-rs/ytm-rs/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `ytm_rs`
+  * `bin` target `ytm-rs`
+warning: `ytm-rs` (manifest) generated 1 warning
+    Updating crates.io index
+   Compiling winit v0.30.13 (/home/runner/work/ytm-rs/ytm-rs/vendor/winit)
+    Checking epaint v0.37.0 (/home/runner/work/ytm-rs/ytm-rs/vendor/epaint)
+   Compiling souvlaki v0.8.3 (/home/runner/work/ytm-rs/ytm-rs/vendor/souvlaki)
+   Compiling ytm-rs v0.5.2 (/home/runner/work/ytm-rs/ytm-rs)
+    Checking rfd-stub v0.17.2 (/home/runner/work/ytm-rs/ytm-rs/android/rfd-stub)
+    Checking accesskit_winit v0.34.2
+    Checking glutin-winit v0.5.0
+    Checking egui v0.37.0
+    Checking egui-winit v0.37.0
+    Checking egui-wgpu v0.37.0
+    Checking egui_glow v0.37.0
+    Checking egui_extras v0.37.0
+    Checking eframe v0.37.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 24.43s
+warning: Cargo.toml: file `/home/runner/work/ytm-rs/ytm-rs/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `ytm_rs`
+  * `bin` target `ytm-rs`
+warning: `ytm-rs` (manifest) generated 1 warning
+   Compiling ytm-rs v0.5.2 (/home/runner/work/ytm-rs/ytm-rs)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 17.05s
