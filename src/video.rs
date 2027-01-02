@@ -1084,7 +1084,7 @@ impl LivePipe {
 fn run_live_hls(mut kind: Kind, stream: &VideoStream, mut http: reqwest::Client, status: &AudioStatus, shared: &Shared, refresh: Refresh) -> anyhow::Result<()> {
     let mut track = Track { params: Vec::new(), nal_len: 4, timescale: 90_000, default_duration: 0, start: 0, colors: Colors::default() };
     let mut colors_known = false;
-    let mut decoder = new_decoder(&mut kind, &track)?;
+    let mut decoder = new_decoder(&mut kind, &track, (stream.width, stream.height))?;
     log::info!("video: live HLS {}x{}, decoded by {kind}", stream.width, stream.height);
 
     let pipe = LivePipe::new();
@@ -1287,7 +1287,7 @@ fn run_live_hls(mut kind: Kind, stream: &VideoStream, mut http: reqwest::Client,
                         let active_anchor = match resolve_live_anchor(anchor, seq, first, units[0].pts, target_duration_s, clock, status.live_sync(), reset_decoder) {
                             LiveAnchorStep::Rewind { seq: target_seq, anchor: cand } => {
                                 anchor = Some(cand);
-                                decoder = new_decoder(&mut kind, &track)?;
+                                decoder = new_decoder(&mut kind, &track, (stream.width, stream.height))?;
                                 shared.frames.lock().unwrap().clear();
                                 reached = Reached::start(clock, clock);
                                 pipe.rewind(target_seq);
@@ -1296,7 +1296,7 @@ fn run_live_hls(mut kind: Kind, stream: &VideoStream, mut http: reqwest::Client,
                             LiveAnchorStep::Decode { anchor: active_anchor, reset_decoder: need_reset } => {
                                 anchor = Some(active_anchor);
                                 if need_reset {
-                                    decoder = new_decoder(&mut kind, &track)?;
+                                    decoder = new_decoder(&mut kind, &track, (stream.width, stream.height))?;
                                     shared.frames.lock().unwrap().clear();
                                     reached = Reached::start(clock, clock);
                                 }
@@ -1324,7 +1324,7 @@ fn run_live_hls(mut kind: Kind, stream: &VideoStream, mut http: reqwest::Client,
                                         if kind != Kind::OpenH264 {
                                             log::warn!("video: {kind} failed on live segment {seq} ({e:#}); on with {}", Kind::OpenH264);
                                             kind = Kind::OpenH264;
-                                            decoder = new_decoder(&mut kind, &track)?;
+                                            decoder = new_decoder(&mut kind, &track, (stream.width, stream.height))?;
                                             reached.go_over_again(clock);
                                             continue 'segment;
                                         }
