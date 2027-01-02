@@ -551,4 +551,7 @@ adb exec-out screencap -p > smoke-shots/04-playback.png || true
 adb shell pidof rs.ytm.android >/dev/null || fail "process died during the test"
 adb logcat -d > smoke-shots/logcat.txt
 grep -E "FATAL EXCEPTION" smoke-shots/logcat.txt && fail "fatal exception in logcat"
+# PiP params are built on playback-state pushes: aspect follows video vs
+# cover and the floating window carries transport actions.
+grep -q "pip: params" smoke-shots/logcat.txt || fail "picture-in-picture params were never built"
 echo "SMOKE OK"

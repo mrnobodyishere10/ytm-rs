@@ -51,7 +51,7 @@ impl App {
                 let send = Req::Like { video_id: track.id.clone(), like: false };
                 self.unlike_soon(vec![track], send);
             }
-            Unlike::Versions(song, video) => self.unlike_versions(song, video),
+            Unlike::Versions(song, video) => self.unlike_versions(song, *video),
             Unlike::Selection(tracks) => self.set_many_likes(tracks, false),
             Unlike::Rating(track) => {
                 let send = Req::RemoveRating { video_id: track.id.clone(), was_disliked: false };
@@ -350,7 +350,7 @@ impl App {
                 self.video_pref = None;
                 // Its song is playing: a video only stays in time with its own audio. A
                 // song's music video goes with Video off; Video on leaves a song be.
-                if self.show_video == self.current().is_some_and(Track::has_video) {
+                if self.show_video == self.current_has_video() {
                     self.play_listed_upload();
                 } else if !self.show_video && self.current().is_some_and(|t| t.music_video) && self.play_songs && !self.jam.active() {
                     self.play_song_version();
@@ -364,7 +364,7 @@ impl App {
             Action::SongVideo(video) => {
                 self.video_pref = Some(video);
                 let before = self.generation;
-                if video == self.current().is_some_and(Track::has_video) {
+                if video == self.current_has_video() {
                     self.play_listed_upload();
                 } else if video {
                     self.play_music_video();
@@ -421,7 +421,7 @@ impl App {
                 }
                 // Its music video, disliked, keeps its dislike: the song goes on its own.
                 match video.filter(|v| !like && self.ratings.get(&v.id) != Some(SongRating::Dislike)) {
-                    Some(video) => self.request_unlike(Unlike::Versions(heard, video)),
+                    Some(video) => self.request_unlike(Unlike::Versions(heard, Box::new(video))),
                     _ => self.apply(Action::Like(heard, like)),
                 }
             }

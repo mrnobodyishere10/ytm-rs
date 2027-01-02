@@ -295,6 +295,76 @@ public final class AndroidBridge {
 
     public static void setVideoPlaying(boolean playing) {
         videoPlaying = playing;
+        refreshPipParams();
+    }
+
+    /**
+     * Picture-in-picture the way the best music apps do it: the window
+     * follows what is on screen (16:9 for a music video, square for the
+     * cover of a song), carries previous / play-pause / next right in the
+     * floating window, and on Android 12+ enters by itself when the user
+     * leaves while a video is playing. Actions go to PlaybackService, the
+     * same path as the notification, so they work with the activity in PiP.
+     */
+    private static android.app.PictureInPictureParams pipParams(Activity a) {
+        android.app.PictureInPictureParams.Builder builder =
+                new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(videoPlaying
+                        ? new android.util.Rational(16, 9)
+                        : new android.util.Rational(1, 1));
+        PlaybackService.State state = PlaybackService.latestState();
+        boolean playing = state != null && state.playing;
+        java.util.List<android.app.RemoteAction> actions = new java.util.ArrayList<>();
+        actions.add(pipAction(a, R.drawable.ic_widget_previous,
+                R.string.widget_previous, PlaybackService.ACTION_PREV, 11));
+        actions.add(pipAction(a,
+                playing ? R.drawable.ic_widget_pause : R.drawable.ic_widget_play,
+                playing ? R.string.widget_pause : R.string.widget_play,
+                playing ? PlaybackService.ACTION_PAUSE : PlaybackService.ACTION_PLAY, 12));
+        actions.add(pipAction(a, R.drawable.ic_widget_next,
+                R.string.widget_next, PlaybackService.ACTION_NEXT, 13));
+        builder.setActions(actions);
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setAutoEnterEnabled(videoPlaying);
+            builder.setSeamlessResizeEnabled(true);
+        }
+        return builder.build();
+    }
+
+    private static android.app.RemoteAction pipAction(Activity a, int icon, int title,
+                                                      String action, int requestCode) {
+        android.content.Intent intent = new android.content.Intent(a, PlaybackService.class)
+                .setAction(action);
+        android.app.PendingIntent pending = android.app.PendingIntent.getService(
+                a, requestCode, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        | android.app.PendingIntent.FLAG_IMMUTABLE);
+        String label = a.getString(title);
+        return new android.app.RemoteAction(
+                android.graphics.drawable.Icon.createWithResource(a, icon),
+                label, label, pending);
+    }
+
+    private static volatile String pipSignature = "";
+
+    /** Keep the floating window honest when play state or video changes. */
+    static void refreshPipParams() {
+        PlaybackService.State state = PlaybackService.latestState();
+        String signature = videoPlaying + "/" + (state != null && state.playing);
+        if (!signature.equals(pipSignature)) {
+            pipSignature = signature;
+            android.util.Log.i("ytm-rs", "pip: params video=" + videoPlaying
+                    + " playing=" + (state != null && state.playing));
+        }
+        Activity a = activity();
+        if (a == null || Build.VERSION.SDK_INT < 26) return;
+        a.runOnUiThread(() -> {
+            try {
+                a.setPictureInPictureParams(pipParams(a));
+            } catch (IllegalStateException | IllegalArgumentException ignored) {
+                // Not in PiP yet on some OEM builds; entering sets fresh params.
+            }
+        });
     }
 
     public static boolean enterPip() {
@@ -304,11 +374,10 @@ public final class AndroidBridge {
         java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         a.runOnUiThread(() -> {
             try {
-                android.app.PictureInPictureParams.Builder builder =
-                        new android.app.PictureInPictureParams.Builder()
-                        .setAspectRatio(new android.util.Rational(16, 9));
-                if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(false);
-                ok[0] = a.enterPictureInPictureMode(builder.build());
+                ok[0] = a.enterPictureInPictureMode(pipParams(a));
+                if (ok[0]) {
+                    android.util.Log.i("ytm-rs", "pip: entered video=" + videoPlaying);
+                }
             } catch (IllegalStateException ignored) {
             } finally {
                 latch.countDown();
@@ -738,6 +807,7 @@ public final class AndroidBridge {
                 p[0], p[1], p[2], p[3], "1".equals(p[4]),
                 parseLong(p[5]), parseLong(p[6]));
         PlaybackService.update(ctx, state);
+        refreshPipParams();
     }
 
     /**
