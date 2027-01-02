@@ -693,8 +693,8 @@ pub enum Resp {
     VideoStream { video_id: String, max_height: u32, stream: Option<innertube::VideoStream> },
     /// `clip`: the HLS playlist of the song's animated cover; `None`: it has none.
     Canvas { video_id: String, clip: Option<String> },
-    /// `Req::SongAlbum`'s answer, when the song has an album.
-    SongAlbum { video_id: String, album: crate::model::Link },
+    /// `Req::SongAlbum`'s answer, when the song has an album or release year.
+    SongAlbum { video_id: String, album: Option<crate::model::Link>, year: Option<u16> },
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion>, hits: Vec<Card> },
     /// An album or playlist; `more`: the rest of its songs follow in `CollectionMore`.
     Collection { load: u64, c: Collection, more: bool },
@@ -2083,9 +2083,14 @@ impl Backend {
                     Some(q) => Resp::ServerQueue(q),
                     None => return Ok(None),
                 },
-                Req::SongAlbum(video_id) => match ytm::song(api, &video_id, me).await?.and_then(|t| t.album).filter(|a| !a.name.trim().is_empty()) {
-                    Some(album) => Resp::SongAlbum { video_id, album },
-                    None => return Ok(None),
+                Req::SongAlbum(video_id) => {
+                    let Some(t) = ytm::song(api, &video_id, me).await? else { return Ok(None) };
+                    let album = t.album.filter(|a| !a.name.trim().is_empty());
+                    let year = t.year;
+                    if album.is_none() && year.is_none() {
+                        return Ok(None);
+                    }
+                    Resp::SongAlbum { video_id, album, year }
                 },
                 Req::SongRating { video_id, round } => {
                     let rating = match tokio::time::timeout(std::time::Duration::from_secs(10), ytm::song_rating(api, &video_id)).await {
@@ -4583,13 +4588,27 @@ impl Backend {
         let vd = self.api.visitor_data(false).await?;
         let vd = vd.as_str();
         let e = match ask_visionos(crate::proxy::ways(), false, |http, _| async move { innertube::video_stream(&http, video_id, vd, max_height.into()).await }).await {
-            Err(e) if self.api.account().is_some() && video_elsewhere(&e) => e,
+            Err(e) if video_elsewhere(&e) => e,
             Err(e) => return Err(e),
             Ok(mut s) => {
                 s.made_for = Some(Arc::new(innertube::MadeFor::new(vd.to_owned(), &s.url)));
                 return Ok(s);
             }
         };
+        if not_available(&e) {
+            match innertube::ios_producer_video_stream(&self.http(), video_id, vd, max_height.into()).await {
+                Ok(s) => {
+                    log::info!("video of {video_id}: visionOS said {e}; iOS Producer has it");
+                    return Ok(s);
+                }
+                Err(ios) => {
+                    log::info!("video of {video_id}: iOS Producer can't play it either ({ios:#})");
+                }
+            }
+        }
+        if self.api.account().is_none() {
+            return Err(e);
+        }
         match self.ytdlp_video(video_id, max_height, cancel).await {
             Ok(s) => {
                 log::info!("video of {video_id}: visionOS said {e}; yt-dlp has it");
@@ -4632,7 +4651,7 @@ impl Backend {
                 }
             })?;
             log::info!("yt-dlp: {video_id} video itag {}", v.itag);
-            anyhow::Ok(innertube::VideoStream { url, itag: v.itag, size: v.size, width: v.width, height: v.height, init_end, index, user_agent: v.user_agent, hls: None, made_for: None })
+            anyhow::Ok(innertube::VideoStream { url, itag: v.itag, size: v.size, width: v.width, height: v.height, init_end, index, user_agent: v.user_agent, hls: None, made_for: None, live: false })
         };
         listed_or_run(listed().map(pick).transpose()?, run, open, cancel).await
     }
