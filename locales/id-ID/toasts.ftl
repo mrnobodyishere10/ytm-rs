@@ -25,7 +25,6 @@ cast-refused = tidak mau mulai memutar (jika berada dalam pasangan stereo atau g
 cast-unreachable = tidak dapat menjangkau komputer ini (mungkin diblokir oleh firewall)
 # The Chromecast speaker playing hung up (turned off, or another device took it over).
 cast-lost = Koneksi ke speaker Chromecast terputus
-
 ## Recognize song: the card by the player bar while it listens to what the computer
 ## plays, and with what Shazam heard.
 
@@ -62,3 +61,4 @@ toast-lyrics-reset-failed = Tidak dapat mengatur ulang lirik
 recognize-microphone = Mikrofon tidak bisa dibuka. Izinkan akses mikrofon lalu coba lagi.
 dlna-refused = perangkat itu tidak mau memutar dari perangkat ini (jika ia bertanya di layarnya, izinkan di sana)
 dlna-lost = Speaker DLNA berhenti memutar
+toast-sing-on-cpu = Sing gagal di kartu grafis. Sekarang berjalan di CPU, yang lebih lambat.

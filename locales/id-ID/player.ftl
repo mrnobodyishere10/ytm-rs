@@ -141,3 +141,6 @@ np-look-poster = Poster
 np-look-words = Lirik saja
 np-look-previous = Tampilan sebelumnya
 np-look-next = Tampilan berikutnya
+player-station = STASIUN
+sing-on-cpu = Sing gagal di kartu grafis, jadi berjalan di CPU. Itu lebih lambat dan memakai lebih banyak memori.
+sing-try-gpu = Coba kartu grafis lagi

@@ -88,3 +88,4 @@ nav-no-downloads = Belum ada unduhan. Unduh lagu dari menu ⋮, atau seluruh alb
 home-explore-hint = Rilisan baru, tangga lagu, dan suasana
 nav-recognized = Dikenali
 nav-no-recognized = Belum ada lagu yang dikenali. Ketuk ikon headphone di kotak pencarian saat lagu diputar di aplikasi lain.
+nav-other-versions = Versi lain
