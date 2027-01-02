@@ -3233,8 +3233,8 @@ mod tests {
             [prefix << 4 | ((t >> 29) & 0x0e) as u8 | 1, (t >> 22) as u8, ((t >> 14) & 0xfe) as u8 | 1, (t >> 7) as u8, ((t << 1) & 0xfe) as u8 | 1]
         }
 
-        let (init_end, index) = file_ranges(NUMBERED).unwrap();
-        let (track, fragments) = file_track(NUMBERED, &VideoStream { init_end, index, ..file_at(String::new(), 0) }).unwrap();
+        let (init_end, index) = file_ranges(&NUMBERED).unwrap();
+        let (track, fragments) = file_track(&NUMBERED, &VideoStream { init_end, index, ..file_at(String::new(), 0) }).unwrap();
         assert!(fragments.len() >= 2);
         let base_ts = 1000.0;
         let build_seg = |f: Fragment| -> Vec<u8> {
@@ -3453,8 +3453,8 @@ mod tests {
             [prefix << 4 | ((t >> 29) & 0x0e) as u8 | 1, (t >> 22) as u8, ((t >> 14) & 0xfe) as u8 | 1, (t >> 7) as u8, ((t << 1) & 0xfe) as u8 | 1]
         }
 
-        let (init_end, index) = file_ranges(NUMBERED).unwrap();
-        let (track, fragments) = file_track(NUMBERED, &VideoStream { init_end, index, ..file_at(String::new(), 0) }).unwrap();
+        let (init_end, index) = file_ranges(&NUMBERED).unwrap();
+        let (track, fragments) = file_track(&NUMBERED, &VideoStream { init_end, index, ..file_at(String::new(), 0) }).unwrap();
         assert!(fragments.len() >= 2);
         let build_seg = |f: Fragment| -> Vec<u8> {
             let mut out = Vec::new();
